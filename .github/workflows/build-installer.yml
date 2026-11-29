@@ -231,6 +231,8 @@ jobs:
     needs: [zip, windows-setup]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     steps:
+      # For CHANGELOG.md, which supplies each release's own notes.
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         id: dl-all
         continue-on-error: true
@@ -258,17 +260,25 @@ jobs:
           esac
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          target_commitish: ${{ github.sha }}
-          name: Captionist ${{ env.TAG }}
-          fail_on_unmatched_files: true
-          files: |
-            artifacts/Captionist-portable-zip/*.zip
-            artifacts/Captionist-windows-setup/*.exe
-            artifacts/SHA256SUMS.txt
-          body: |
+      - name: Write release notes
+        # What changed comes from this version's section of CHANGELOG.md, so
+        # every release page says what is new in it. A version with no section
+        # stops the release: shipping without notes is the mistake this catches.
+        run: |
+          awk -v v="$VERSION" '
+            $0 == "## " v { on = 1; next }
+            on && /^## /  { exit }
+            on            { print }
+          ' CHANGELOG.md > changes.md
+          if ! grep -q '[^[:space:]]' changes.md; then
+            echo "CHANGELOG.md has no '## $VERSION' section - write the notes first."
+            exit 1
+          fi
+          {
+            echo "## What's new in $VERSION"
+            cat changes.md
+            echo
+            sed -e 's/^  //' -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$TAG/g" <<'NOTES'
             Automatic subtitles for Premiere Pro, transcribed on your own
             machine with Whisper. Nothing is uploaded.
 
@@ -276,8 +286,8 @@ jobs:
 
             | You are on | Get |
             |---|---|
-            | **Windows** | `Captionist-${{ env.VERSION }}-Setup.exe` — run it, restart Premiere |
-            | **macOS** | `Captionist-${{ env.VERSION }}-portable.zip` — unpack, double-click `Install-Mac.command` |
+            | **Windows** | `Captionist-__VERSION__-Setup.exe` — run it, restart Premiere |
+            | **macOS** | `Captionist-__VERSION__-portable.zip` — unpack, double-click `Install-Mac.command` |
 
             Then open **Window > Extensions > Captionist** and pick a speech
             model in the Models tab.
@@ -299,3 +309,17 @@ jobs:
               Captionist ever makes is fetching the model you asked for.
 
             Verify a download against `SHA256SUMS.txt` if you want to.
+          NOTES
+          } > release-notes.md
+          cat release-notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: Captionist ${{ env.TAG }}
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/Captionist-portable-zip/*.zip
+            artifacts/Captionist-windows-setup/*.exe
+            artifacts/SHA256SUMS.txt
+          body_path: release-notes.md

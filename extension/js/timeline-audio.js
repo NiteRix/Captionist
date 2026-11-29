@@ -177,22 +177,42 @@
         for (j = 0; j < mix.length; j++) { mix[j] *= g; }
       }
 
-      var wav = Env.tempFile('.wav');
-      writeWav(wav, mix, RATE);
-
       /*
-       * Measure where the speech is while the mix is still in memory. It costs
-       * one pass over an array we already hold, and it is the only independent
-       * check on whether whisper actually heard what it says it heard.
+       * Take the room out before Whisper hears it. Steady background - fans,
+       * hum, hiss - is measured from the quietest parts of the timeline and
+       * subtracted, and everything outside the range a voice uses is filtered
+       * off. See denoise.js.
        */
-      var speech = null;
-      if (opts.speechMap !== false && global.Speech) {
-        try { speech = global.Speech.map(mix, RATE); }
-        catch (e) { speech = null; }
-      }
+      var cleaning = (opts.denoise !== false && global.Denoise)
+        ? global.Denoise.clean(mix, RATE, {
+            isCancelled: cancelled,
+            onProgress: function (f) {
+              if (onProgress) { onProgress(1, 'Removing background noise  ' + Math.round(f * 100) + '%'); }
+            }
+          })
+        : Promise.resolve({ samples: mix, profiled: false });
 
-      return { path: wav, duration: duration, rate: RATE, speech: speech,
-               skippedClips: skipped, failures: failures };
+      return cleaning.then(function (cleaned) {
+        var voice = cleaned.samples;
+        var wav = Env.tempFile('.wav');
+        writeWav(wav, voice, RATE);
+
+        /*
+         * Measure where the speech is while the audio is still in memory, on
+         * the cleaned version, where the gap between voice and room is wider.
+         * It is the only independent check on whether whisper actually heard
+         * what it says it heard.
+         */
+        var speech = null;
+        if (opts.speechMap !== false && global.Speech) {
+          try { speech = global.Speech.map(voice, RATE); }
+          catch (e) { speech = null; }
+        }
+
+        return { path: wav, duration: duration, rate: RATE, speech: speech,
+                 denoised: !!cleaned.profiled, noiseDb: cleaned.noiseDb,
+                 skippedClips: skipped, failures: failures };
+      });
     });
   }
 

@@ -4,12 +4,19 @@
 //   CHROMIUM_PATH=/path/to/chrome node scripts/make-screenshots.mjs
 //
 // Only the CEP bridge is stubbed. Everything visible in the shots - the cue
-// list, the chunker's output, the caption preview, the in-place editing - is
-// produced by the same files that ship in the extension, driven through
-// window.__panel so the screenshots cannot drift from the code.
+// list, the chunker's output, the in-place editing - is produced by the same
+// files that ship in the extension, driven through window.__panel so the
+// screenshots cannot drift from the code.
+//
+// The pop shot goes further: the panel's pop calls are routed into the real
+// Captionist.jsx running against scripts/fake-premiere.mjs, which renders real
+// frames. So the verification table in that shot is the panel genuinely
+// checking a pop - button, host script, exported PNGs, decoder and all.
 import { chromium } from 'playwright-core';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { createPremiere } from './fake-premiere.mjs';
 
 const REPO = path.resolve(new URL('..', import.meta.url).pathname);
 const OUT = path.join(REPO, 'docs/screenshots');
@@ -17,13 +24,54 @@ mkdirSync(OUT, { recursive: true });
 
 const SEQUENCE = {
   ok: true, name: 'EP12 – Interview Master', sequenceID: '1a2b3c',
-  fps: 29.97, duration: 42.0, videoTrackCount: 2, warnings: [],
+  fps: 30, duration: 42.0, videoTrackCount: 2, warnings: [],
   audioTracks: [{ index: 0, name: 'Dialogue', muted: false, clips: [{
     track: 0, index: 0, name: 'take.wav', start: 0, end: 42, inPoint: 0,
     outPoint: 42, speed: 1, disabled: false, mediaPath: '/fake/take.wav' }] }]
 };
 
-const stub = (sequence) => {
+const stub = ({ sequence, tmp }) => {
+  /*
+   * Just enough of Node for the panel to run as it does inside CEP: an
+   * in-memory file system that the bridge drops exported frames into, and a
+   * zlib that inflates the uncompressed PNGs the fake writes for this harness.
+   */
+  const files = {};
+  const fs = {
+    existsSync: (p) => p in files || p === tmp,
+    statSync: (p) => {
+      if (!(p in files)) { const e = new Error('ENOENT ' + p); e.code = 'ENOENT'; throw e; }
+      return { isFile: () => true, size: files[p].length, mtimeMs: 0 };
+    },
+    readFileSync: (p) => { if (!(p in files)) { throw new Error('ENOENT ' + p); } return files[p]; },
+    writeFileSync: (p, d) => { files[p] = d; },
+    unlinkSync: (p) => { delete files[p]; },
+    mkdirSync: () => {},
+    readdirSync: () => []
+  };
+  const inflateSync = (b) => {          // stored (level 0) deflate blocks only
+    const parts = []; let p = 2, last = 0, total = 0;
+    while (!last) {
+      const h = b[p++]; last = h & 1;
+      if (((h >> 1) & 3) !== 0) { throw new Error('harness inflate handles stored blocks only'); }
+      const len = b[p] | (b[p + 1] << 8); p += 4;
+      parts.push(b.subarray(p, p + len)); total += len; p += len;
+    }
+    const out = new Uint8Array(total); let o = 0;
+    for (const part of parts) { out.set(part, o); o += part.length; }
+    return out;
+  };
+  const modules = {
+    fs, zlib: { inflateSync },
+    path: { join: (...a) => a.join('/').replace(/\/+/g, '/'), dirname: (p) => p.replace(/\/[^/]*$/, ''),
+            basename: (p) => p.replace(/^.*\//, ''), sep: '/' },
+    os: { tmpdir: () => tmp, homedir: () => '/Users/you', platform: () => 'darwin' },
+    child_process: { spawnSync: () => ({ status: 1, stdout: '', stderr: '' }), spawn: () => { throw new Error('no processes in the harness'); } },
+    https: {}
+  };
+  window.cep_node = { require: (name) => modules[name] };
+  window.__harnessFiles = files;
+
   window.__adobe_cep__ = {
     getExtensionId: () => 'com.niterix.captionist.panel',
     getSystemPath: () => '/Users/you/Library/Application Support/Adobe/CEP/extensions/com.niterix.captionist',
@@ -33,8 +81,19 @@ const stub = (sequence) => {
     }),
     evalScript: (script, cb) => {
       const fn = (script.match(/\$\.captionist\.(\w+)\(/) || [])[1];
+      if (/^pop/.test(fn)) {
+        // The real host script, against the fake Premiere, in Node.
+        const arg = script.slice(script.lastIndexOf(fn + '(') + fn.length + 1, script.lastIndexOf(')'));
+        window.__host(fn, JSON.parse(arg)).then(({ out, files: exported }) => {
+          for (const [p, b64] of Object.entries(exported)) {
+            files[p] = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+          }
+          cb(out);
+        });
+        return;
+      }
       const answers = {
-        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.1.4', log: [] },
+        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.2.0', log: [] },
         getSequenceInfo: { ...sequence, log: [] },
         importSubtitles: { ok: true, imported: true, attached: true, log: [] }
       };
@@ -67,14 +126,35 @@ const page = await browser.newPage({ viewport: { width: 400, height: 820 }, devi
 page.on('pageerror', e => console.log('  [error]', e.message));
 page.on('console', m => { if (m.type() === 'error') console.log('  [console]', m.text()); });
 
-await page.addInitScript(stub, SEQUENCE);
+const TMP = path.join(os.tmpdir(), 'captionist-harness');
+// Where the panel asks Premiere to put exported frames (see popEnv in main.js).
+mkdirSync(path.join(TMP, 'captionist-frames'), { recursive: true });
+const premiere = createPremiere({ trueClock: 'media', width: 960, height: 540, pngLevel: 0 });
+premiere.addTrack();
+premiere.footage(0, 0, 1260);
+const captionTrack = premiere.addTrack();
+
+await page.exposeFunction('__host', (fn, opts) => {
+  // The panel sends a JSON string inside a JS string literal; it arrives here already as that JSON.
+  const out = premiere.raw(fn, typeof opts === 'string' ? opts : JSON.stringify(opts));
+  const files = {};
+  if (fn === 'popRender') {
+    for (const fr of JSON.parse(out).frames || []) {
+      const file = fr.path + '.png';
+      if (existsSync(file)) { files[file] = readFileSync(file).toString('base64'); unlinkSync(file); }
+    }
+  }
+  return { out, files };
+});
+
+await page.addInitScript(stub, { sequence: SEQUENCE, tmp: TMP });
 await page.goto('file://' + path.join(REPO, 'extension/index.html'));
 await page.waitForTimeout(700);
 
 const load = (line, from = 0.6, doubtful = '') => page.evaluate(({ line, from, doubtful, src }) => {
   const words = new Function('line', 'from', 'doubtful', 'return (' + src + ')(line, from, doubtful)')(line, from, doubtful);
   window.__demoWords = words;
-  const cues = window.Chunker.snapToFrames(window.Chunker.build(words, { preset: 'long' }), 29.97);
+  const cues = window.Chunker.snapToFrames(window.Chunker.build(words, { preset: 'long' }), 30);
   window.__panel.load(words, cues, 'en');
   document.getElementById('status').textContent =
     'Transcribed ' + words.length + ' words into ' + cues.length + ' captions.';
@@ -103,7 +183,7 @@ await shot('2-short-form.png',
   'cues: ' + await page.evaluate(() => window.__panel.cues().length));
 
 // 3 - the review pass: what is left to check, which words to check, and
-// correcting them in place before any of it is baked into a PNG.
+// correcting them in place before the captions go into the sequence.
 await page.selectOption('#style', 'long');
 await page.waitForTimeout(500);
 await load('We shipped the beta on a Friday and then we all went home. ' +
@@ -130,84 +210,42 @@ await page.evaluate(() => {
 await shot('3-review.png', edits.filter(Boolean).length + ' corrections: ' + JSON.stringify(edits));
 await page.evaluate(() => document.activeElement.blur());
 
-// 4 - look and motion, with the live preview drawn by the real renderer.
+// 4 - the pop, run for real. The captions just reviewed are laid on the fake
+// timeline as caption graphics, exactly where Premiere's Upgrade Caption to
+// Graphic would put them, then the Pop button is pressed.
+const starts = await page.evaluate(() => window.__panel.cues().map((c) => [c.start, c.end]));
+for (const [a, b] of starts) { premiere.caption(captionTrack, Math.round(a * 30), Math.round(b * 30)); }
 await page.evaluate(() => {
-  document.querySelector('.tab[data-tab="transcribe"]').click();
-  const card = document.getElementById('look-card');
-  card.open = true;
   document.getElementById('settings-card').open = false;
-  document.getElementById('stylePreset').value = 'punch';
-  document.getElementById('animPreset').value = 'pop';
-  document.getElementById('sizePct').value = 7.5;
-  document.getElementById('sizePct-out').textContent = '7.5';
-  document.getElementById('position').value = 'middle';
-  document.getElementById('karaoke').checked = true;
-  document.getElementById('uppercase').checked = true;
-  // Outside CEP there is no Node, so fill the picker the way a real scan would.
-  // Families that genuinely exist on the machine taking the screenshot, so the
-  // preview below is really rendered in the selected font.
-  const fams = [
-    ['DejaVu Sans', 2], ['DejaVu Sans Mono', 4], ['DejaVu Serif', 2],
-    ['FreeSans', 4], ['FreeSerif', 4], ['Liberation Mono', 4],
-    ['Liberation Sans', 4], ['Liberation Serif', 4]
-  ];
-  const fsel = document.getElementById('fontFamily');
-  fsel.innerHTML = '<option value="">Don\u2019t change</option>';
-  fams.forEach(([name, n]) => {
-    const o = document.createElement('option');
-    o.value = name;
-    o.textContent = name + (n > 1 ? '  (' + n + ')' : '');
-    fsel.appendChild(o);
-  });
-  fsel.value = 'Liberation Sans';
-  const ssel = document.getElementById('fontStyle');
-  ssel.innerHTML = '';
-  ['Regular', 'Bold', 'Italic', 'Bold Italic'].forEach(label => {
-    const o = document.createElement('option');
-    o.value = label; o.textContent = label; ssel.appendChild(o);
-  });
-  ssel.value = 'Bold';
-  ssel.disabled = false;
-  document.getElementById('stylePreset').dispatchEvent(new Event('change'));
-  ['animate', 'import', 'save'].forEach(id => { document.getElementById(id).disabled = false; });
-  // Collapse what is above so the look section lands in frame.
-  document.getElementById('results').classList.add('hidden');
-  card.scrollIntoView({ block: 'start' });
+  document.getElementById('accuracy-card').open = false;
+  document.getElementById('pop-card').open = true;
 });
-await page.waitForTimeout(400);
+await page.click('#pop');
+await page.waitForFunction(() => !document.getElementById('pop-result').classList.contains('hidden') ||
+                                 /error/.test(document.getElementById('status').className), null, { timeout: 120000 });
+await page.evaluate(() => document.getElementById('pop-card').scrollIntoView({ block: 'start' }));
+const verdict = await page.textContent('#status');
+await shot('4-pop.png', verdict);
+await page.locator('#pop-card').screenshot({ path: path.join(OUT, '4-pop-card.png') });
+console.log('4-pop-card.png');
+// Independently of the panel: what the fake actually rendered on the first caption.
+const first = Math.round(starts[0][0] * 30), rest = premiere.captionBox(first + 20);
+console.log('  rendered scale, frames 0-3:', [0, 1, 2, 3].map((k) => Math.round(100 * premiere.captionBox(first + k).w / rest.w) + '%').join(' '));
+
+// 5 - accuracy: the voice focus, vocabulary and the hallucination guard.
 await page.evaluate(() => {
-  document.getElementById('font-hint').textContent =
-    '8 font families found. \u201cDon\u2019t change\u201d keeps the look preset\u2019s own font.';
-  const style = window.Renderer.merged({
-    preset: 'punch', sizePct: 7.5, position: 'middle', offsetPct: 0,
-    fontFamily: 'Liberation Sans', fontWeight: 700, fontStyle: 'normal', uppercase: true
-  });
-  const canvas = document.getElementById('look-preview');
-  const frame = { width: 1920, height: 1080 };
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(canvas.clientWidth * dpr);
-  canvas.height = Math.round(canvas.clientHeight * dpr);
-  const ctx = canvas.getContext('2d');
-  const scale = Math.min(canvas.width / frame.width, canvas.height / frame.height);
-  const w = frame.width * scale, h = frame.height * scale;
-  const ox = (canvas.width - w) / 2, oy = (canvas.height - h) / 2;
-  const g = ctx.createLinearGradient(ox, oy, ox + w, oy + h);
-  g.addColorStop(0, '#39465e'); g.addColorStop(1, '#222b38');
-  ctx.fillStyle = g; ctx.fillRect(ox, oy, w, h);
-  const layer = document.createElement('canvas');
-  const cue = { text: 'This is how your captions will look',
-                words: 'This is how your captions will look'.split(' ').map(t => ({ text: t })) };
-  window.Renderer.draw(layer, cue, style, frame, 1);
-  ctx.drawImage(layer, ox, oy, w, h);
+  document.getElementById('pop-card').open = false;
+  document.getElementById('accuracy-card').open = true;
 });
 await page.waitForTimeout(150);
-await shot('4-look-and-motion.png');
-await page.evaluate(() => { document.getElementById('look-card').open = false; window.scrollTo(0, 0); });
+await page.locator('#accuracy-card').screenshot({ path: path.join(OUT, '5-accuracy.png') });
+console.log('5-accuracy.png');
+await page.evaluate(() => { document.getElementById('accuracy-card').open = false; window.scrollTo(0, 0); });
 
-// 6 - the model picker. (5 is the animation strip, from make-animation-strip.mjs.)
+// 6 - the model picker.
 await page.evaluate(() => {
   document.querySelector('.tab[data-tab="models"]').click();
-  // Node is absent outside CEP, so paint the catalogue the way it will look.
+  // No models are on the harness's in-memory disk, so paint the catalogue the way it will look.
   const host = document.getElementById('model-list');
   host.innerHTML = '';
   window.Models.CATALOG.forEach((m, i) => {

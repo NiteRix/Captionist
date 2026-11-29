@@ -13,7 +13,7 @@
   if (typeof require === 'function') { nodeRequire = require; }
   else if (global.cep_node && typeof global.cep_node.require === 'function') { nodeRequire = global.cep_node.require; }
 
-  var fs = null, path = null, os = null, cp = null, https = null;
+  var fs = null, path = null, os = null, cp = null, https = null, zlib = null;
   if (nodeRequire) {
     try {
       fs = nodeRequire('fs');
@@ -21,6 +21,7 @@
       os = nodeRequire('os');
       cp = nodeRequire('child_process');
       https = nodeRequire('https');
+      zlib = nodeRequire('zlib');
     } catch (e) { nodeRequire = null; }
   }
 
@@ -254,6 +255,7 @@
     run: run,
     decodeAudio: decodeAudio,
     killAll: killAll,
-    node: function () { requireNode(); return { fs: fs, path: path, os: os, cp: cp, https: https }; }
+    node: function () { requireNode(); return { fs: fs, path: path, os: os, cp: cp, https: https, zlib: zlib }; },
+    ensureDir: ensureDir
   };
 }(window));

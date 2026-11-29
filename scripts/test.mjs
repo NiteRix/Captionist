@@ -12,8 +12,14 @@ import osMod from 'node:os';
 import pathMod from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import zlibMod from 'node:zlib';
+import { createPremiere, encodePng } from './fake-premiere.mjs';
 
 let passed = 0, failed = 0;
+async function testAsync(name, fn) {
+  try { await fn(); console.log(`ok   ${name}`); passed++; }
+  catch (err) { console.error(`FAIL ${name}\n     ${err.message}`); failed++; }
+}
 function test(name, fn) {
   try { fn(); console.log(`ok   ${name}`); passed++; }
   catch (err) { console.error(`FAIL ${name}\n     ${err.message}`); failed++; }
@@ -24,7 +30,7 @@ function test(name, fn) {
 function load(...files) {
   const sandbox = {
     Math, Number, String, Array, Object, JSON, Date, RegExp,
-    Float32Array, Uint8Array, DataView, ArrayBuffer,
+    Float32Array, Float64Array, Uint8Array, Uint16Array, DataView, ArrayBuffer,
     isFinite, isNaN, parseFloat, parseInt, console, setTimeout, Promise,
     navigator: { platform: 'Linux' },
     localStorage: { getItem: () => null, setItem: () => {} },
@@ -46,15 +52,16 @@ function load(...files) {
   return sandbox;
 }
 
-const { Chunker, Whisper, Subtitles, Animation, Fonts, Speech, Guard, Vocab } = load(
+const { Chunker, Whisper, Subtitles, Speech, Guard, Vocab, Denoise, Png, Pop } = load(
+  'extension/js/png.js',
+  'extension/js/pop.js',
+  'extension/js/denoise.js',
   'extension/js/speech.js',
   'extension/js/guard.js',
   'extension/js/vocab.js',
   'extension/js/chunker.js',
   'extension/js/whisper.js',
-  'extension/js/subtitles.js',
-  'extension/js/animation.js',
-  'extension/js/fonts.js'
+  'extension/js/subtitles.js'
 );
 
 // Values crossing a vm context keep that context's prototypes, so deepEqual
@@ -343,194 +350,6 @@ test('editing to blank is refused by returning empty, not a broken cue', () => {
   assert.equal(after.start, cues[0].start, 'timing is still intact for the caller to reject');
 });
 
-/* ------------------------------------------------------------ animation */
-
-test('no animation means no keyframes', () => {
-  assert.deepEqual(plain(Animation.keyframesFor(2, { preset: 'none' })), {});
-  assert.deepEqual(plain(Animation.keyframesFor(2, { preset: 'pop', intensity: 0 })), {});
-});
-
-test('pop scales up, overshoots, then settles at rest', () => {
-  const k = plain(Animation.keyframesFor(2, { preset: 'pop', intensity: 1 }));
-  assert.ok(k.scale && k.scale.length >= 3, 'scale should be keyframed');
-  assert.ok(k.scale[0].value < 100, 'starts small');
-  assert.ok(Math.max(...k.scale.map(x => x.value)) > 100, 'overshoots past full size');
-  assert.equal(k.scale[k.scale.length - 1].value, 100, 'settles at 100%');
-  assert.equal(k.opacity[0].value, 0, 'fades up from nothing');
-});
-
-test('keyframe times never leave the clip', () => {
-  for (const preset of Object.keys(Animation.PRESETS)) {
-    for (const dur of [0.2, 0.5, 1, 6]) {
-      const k = Animation.keyframesFor(dur, { preset });
-      for (const prop of Object.keys(k)) {
-        for (const key of k[prop]) {
-          assert.ok(key.time >= 0, `${preset}/${prop} at ${dur}s has a negative time`);
-          assert.ok(key.time <= dur + 1e-6, `${preset}/${prop} at ${dur}s runs past the clip`);
-        }
-      }
-    }
-  }
-});
-
-test('keyframe times run forwards', () => {
-  for (const preset of Object.keys(Animation.PRESETS)) {
-    const k = Animation.keyframesFor(3, { preset });
-    for (const prop of Object.keys(k)) {
-      for (let i = 1; i < k[prop].length; i++) {
-        assert.ok(k[prop][i].time > k[prop][i - 1].time,
-          `${preset}/${prop} key ${i} does not advance`);
-      }
-    }
-  }
-});
-
-test('a very short caption still animates without eating its whole life', () => {
-  // A third of a second is normal in short form; the entrance must not consume it.
-  const k = Animation.keyframesFor(0.34, { preset: 'pop' });
-  assert.ok(Object.keys(k).length > 0, 'should still animate');
-  for (const prop of Object.keys(k)) {
-    const last = k[prop][k[prop].length - 1];
-    assert.ok(last.time <= 0.34 + 1e-6, `${prop} runs past the clip`);
-  }
-  const settle = k.scale[k.scale.length - 1].time;
-  assert.ok(settle <= 0.34 * 0.6 + 1e-6, `scale settles at ${settle.toFixed(3)}s, too late in a 0.34s clip`);
-});
-
-test('intensity scales the deviation, not the rest value', () => {
-  const full = plain(Animation.keyframesFor(2, { preset: 'pop', intensity: 1 }));
-  const half = plain(Animation.keyframesFor(2, { preset: 'pop', intensity: 0.5 }));
-  assert.ok(half.scale[0].value > full.scale[0].value,
-    'a gentler pop starts closer to full size');
-  assert.equal(half.scale[half.scale.length - 1].value, 100, 'still settles at rest');
-  const fullDev = Math.abs(full.scale[0].value - 100);
-  const halfDev = Math.abs(half.scale[0].value - 100);
-  assert.ok(Math.abs(halfDev - fullDev / 2) < 0.001, 'deviation halves exactly');
-});
-
-test('rise moves position and lands centred', () => {
-  const k = plain(Animation.keyframesFor(2, { preset: 'rise', intensity: 1 }));
-  assert.ok(Array.isArray(k.position[0].value), 'position keys are [x, y] pairs');
-  assert.ok(k.position[0].value[1] > 0.5, 'starts below centre');
-  assert.deepEqual(k.position[k.position.length - 1].value, [0.5, 0.5], 'lands centred');
-});
-
-test('keyframes snap to the frame grid when a rate is given', () => {
-  const k = Animation.keyframesFor(2, { preset: 'pop', fps: 30 });
-  for (const prop of Object.keys(k)) {
-    for (const key of k[prop]) {
-      assert.ok(Math.abs(key.time * 30 - Math.round(key.time * 30)) < 1e-6,
-        `${prop} key at ${key.time} is not on a frame`);
-    }
-  }
-});
-
-test('a lone keyframe is dropped rather than left doing nothing', () => {
-  for (const preset of Object.keys(Animation.PRESETS)) {
-    const k = Animation.keyframesFor(1, { preset });
-    for (const prop of Object.keys(k)) {
-      assert.ok(k[prop].length >= 2, `${preset}/${prop} has a single pointless keyframe`);
-    }
-  }
-});
-
-test('planFor keeps timings and attaches keys per clip', () => {
-  const items = [
-    { file: 'a.png', start: 0, end: 1.0, text: 'one' },
-    { file: 'b.png', start: 1.0, end: 1.2, text: 'two' }
-  ];
-  const plan = plain(Animation.planFor(items, { preset: 'pop', intensity: 1, fps: 30 }));
-  assert.equal(plan.length, 2);
-  assert.equal(plan[0].start, 0);
-  assert.equal(plan[1].end, 1.2);
-  assert.ok(plan[0].keys, 'first clip has keyframes');
-  for (const key of plan[1].keys.scale || []) {
-    assert.ok(key.time <= 0.2 + 1e-6, 'the short clip keeps its keys inside its duration');
-  }
-});
-
-/* ---------------------------------------------------------------- fonts */
-
-// These parse real font files off this machine. Skipped where there are none,
-// because a missing font directory is an environment fact, not a bug.
-const FONT_DIR = ['/usr/share/fonts', '/System/Library/Fonts', 'C:\\Windows\\Fonts']
-  .find(d => existsSync(d));
-
-if (!FONT_DIR) {
-  console.log('skip font tests (no system font directory on this machine)');
-} else {
-  const files = Fonts.collectFiles([FONT_DIR]);
-
-  test('font folders yield font files', () => {
-    assert.ok(files.length > 0, `no font files under ${FONT_DIR}`);
-    for (const f of files) {
-      assert.match(f, /\.(ttf|otf|ttc|otc)$/i, `${f} is not a font file`);
-    }
-  });
-
-  test('a real font file parses into a family, weight and style', () => {
-    let parsed = 0;
-    for (const f of files.slice(0, 60)) {
-      for (const face of Fonts.readFile(f)) {
-        parsed++;
-        assert.ok(face.family && face.family.length, `${f} produced an empty family`);
-        assert.ok(face.weight >= 100 && face.weight <= 1000,
-          `${f} has an implausible weight ${face.weight}`);
-        assert.equal(typeof face.italic, 'boolean');
-      }
-    }
-    assert.ok(parsed > 0, 'nothing parsed at all');
-  });
-
-  test('faces group into families with distinct styles', () => {
-    const faces = [];
-    for (const f of files) { for (const face of Fonts.readFile(f)) { faces.push(face); } }
-    const families = Fonts.group(faces);
-    assert.ok(families.length > 0, 'no families');
-
-    for (const fam of families) {
-      const seen = new Set();
-      for (const st of fam.styles) {
-        const key = st.weight + (st.italic ? 'i' : '');
-        assert.ok(!seen.has(key), `${fam.family} lists ${key} twice`);
-        seen.add(key);
-      }
-    }
-    // Families sort case-insensitively so the picker reads properly.
-    for (let i = 1; i < families.length; i++) {
-      assert.ok(families[i - 1].family.toLowerCase() <= families[i].family.toLowerCase(),
-        `${families[i - 1].family} sorts after ${families[i].family}`);
-    }
-  });
-
-  test('a four-style family collapses to one entry with four styles', () => {
-    const faces = [];
-    for (const f of files) { for (const face of Fonts.readFile(f)) { faces.push(face); } }
-    const families = Fonts.group(faces);
-    const multi = families.find(f => f.styles.length >= 4);
-    if (!multi) { return; }   // nothing with four styles installed here
-    const upright = multi.styles.filter(s => !s.italic);
-    const italic = multi.styles.filter(s => s.italic);
-    assert.ok(upright.length >= 1 && italic.length >= 1,
-      `${multi.family} should have both upright and italic styles`);
-    // Uprights come before italics, light before heavy.
-    let sawItalic = false;
-    for (const st of multi.styles) {
-      if (st.italic) { sawItalic = true; }
-      else { assert.ok(!sawItalic, `${multi.family} interleaves italics with uprights`); }
-    }
-  });
-}
-
-test('style labels read like a font menu', () => {
-  assert.equal(Fonts.styleLabel({ weight: 400, italic: false }), 'Regular');
-  assert.equal(Fonts.styleLabel({ weight: 400, italic: true }), 'Italic');
-  assert.equal(Fonts.styleLabel({ weight: 700, italic: false }), 'Bold');
-  assert.equal(Fonts.styleLabel({ weight: 700, italic: true }), 'Bold Italic');
-  assert.equal(Fonts.styleLabel({ weight: 900, italic: false }), 'Black');
-});
-
-
 /* ------------------------------------------------- reading speed & timing */
 
 /** Words at a fixed rate, with no pauses, so timing maths is predictable. */
@@ -749,49 +568,220 @@ test('find and replace rewrites every caption that matches', () => {
   assert.equal(out[0].start, cues[0].start, 'timings must not move');
 });
 
-/* ------------------------------------------------- spacing for the dissolve */
+/* -------------------------------------------------------- noise reduction */
 
-test('placed captions are pulled apart so a dissolve has room', () => {
-  // Touching clips are what makes a Cross Dissolve blend two captions.
-  const items = [
-    { file: 'a.png', start: 0, end: 2.0, text: 'a' },
-    { file: 'b.png', start: 2.0, end: 4.0, text: 'b' },
-    { file: 'c.png', start: 4.0, end: 6.0, text: 'c' }
-  ];
-  const out = Animation.space(items, 0.12);
-  for (let i = 0; i < out.length - 1; i++) {
-    assert.ok(out[i + 1].start - out[i].end >= 0.12 - 1e-9,
-      `clip ${i} ends at ${out[i].end}, ${i + 1} starts at ${out[i + 1].start}`);
+/**
+ * Something with the shape of speech: a 130 Hz voice with formant-like
+ * harmonics, spoken in syllables, with real pauses between phrases.
+ */
+function voiceLike(seconds, rate) {
+  const x = new Float32Array(Math.round(seconds * rate));
+  const phrases = [[0.5, 2.2], [2.8, 4.6], [5.3, 7.0]];
+  for (let i = 0; i < x.length; i++) {
+    const t = i / rate;
+    if (!phrases.some(([a, b]) => t >= a && t < b)) { continue; }
+    const syllable = Math.max(0, Math.sin(2 * Math.PI * 4 * t));
+    let v = 0;
+    for (let h = 1; h <= 24; h++) {
+      const f = 130 * h;
+      const formant = Math.exp(-((f - 700) ** 2) / 2e5) + 0.6 * Math.exp(-((f - 1200) ** 2) / 3e5) + 0.25 * Math.exp(-((f - 2600) ** 2) / 6e5);
+      v += formant * Math.sin(2 * Math.PI * f * t + h);
+    }
+    x[i] = 0.25 * syllable * v;
   }
-  assert.equal(out[out.length - 1].end, 6.0, 'the last caption keeps its end');
+  return x;
+}
+
+function roomNoise(n, rate, rms) {
+  let seed = 11, brown = 0;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff * 2 - 1; };
+  const x = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    brown = brown * 0.995 + rnd() * 0.05;
+    x[i] = brown * 0.6 + 0.08 * Math.sin(2 * Math.PI * 60 * i / rate) + rnd() * 0.12;
+  }
+  let e = 0; for (const v of x) { e += v * v; }
+  const k = rms / Math.sqrt(e / n);
+  for (let i = 0; i < n; i++) { x[i] *= k; }
+  return x;
+}
+
+function speechBand(x, rate) {
+  const y = new Float32Array(x);
+  Denoise._biquad(y, rate, 'high', 80, 0.5412);
+  Denoise._biquad(y, rate, 'high', 80, 1.3066);
+  Denoise._biquad(y, rate, 'low', 7600, 0.7071);
+  return y;
+}
+
+await testAsync('background noise is turned down and the voice is kept', async () => {
+  const rate = 16000;
+  const voice = voiceLike(8, rate);
+  let e = 0; for (const v of voice) { e += v * v; }
+  const noise = roomNoise(voice.length, rate, Math.sqrt(e / voice.length) / 3);   // about 10 dB SNR
+  const noisy = voice.map((v, i) => v + noise[i]);
+  const out = (await Denoise.clean(noisy, rate, {})).samples;
+  const ref = speechBand(voice, rate);
+
+  let pausesIn = 0, pausesOut = 0, xy = 0, xx = 0, yy = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (Math.abs(voice[i]) < 1e-9) { pausesIn += noisy[i] ** 2; pausesOut += out[i] ** 2; }
+    else { xy += out[i] * ref[i]; xx += ref[i] ** 2; yy += out[i] ** 2; }
+  }
+  const quieter = 10 * Math.log10(pausesIn / pausesOut);
+  const kept = xy / Math.sqrt(xx * yy);
+  assert.ok(quieter > 12, `the room should drop by more than 12 dB, dropped ${quieter.toFixed(1)}`);
+  assert.ok(kept > 0.95, `the voice should survive nearly intact, correlation ${kept.toFixed(3)}`);
+  assert.equal(out.length, noisy.length);
 });
 
-test('spacing never shortens a caption to nothing', () => {
-  const items = [
-    { file: 'a.png', start: 0, end: 0.30, text: 'a' },
-    { file: 'b.png', start: 0.30, end: 0.60, text: 'b' }
-  ];
-  const out = Animation.space(items, 0.5, 0.24);
-  assert.ok(out[0].end - out[0].start >= 0.24 - 1e-9, `kept only ${out[0].end - out[0].start}s`);
-  assert.ok(out[0].end <= out[1].start + 1e-9, 'but it still must not overlap');
+await testAsync('clean audio comes through unchanged', async () => {
+  const rate = 16000;
+  const voice = voiceLike(8, rate);
+  const quiet = roomNoise(voice.length, rate, 0.0002);
+  const x = voice.map((v, i) => v + quiet[i]);
+  const ref = speechBand(x, rate);
+  const out = (await Denoise.clean(x, rate, {})).samples;
+  let diff = 0, sig = 0;
+  for (let i = 0; i < out.length; i++) { diff += (out[i] - ref[i]) ** 2; sig += ref[i] ** 2; }
+  assert.ok(10 * Math.log10(sig / diff) > 40, `changed by more than it should: ${(10 * Math.log10(sig / diff)).toFixed(1)} dB below the signal`);
 });
 
-test('spacing leaves already separated captions alone', () => {
-  const items = [
-    { file: 'a.png', start: 0, end: 1.0, text: 'a' },
-    { file: 'b.png', start: 3.0, end: 4.0, text: 'b' }
-  ];
-  const out = Animation.space(items, 0.12);
-  assert.equal(out[0].end, 1.0);
+await testAsync('gaps of digital silence are not mistaken for the room', async () => {
+  // A timeline with an empty gap: the noise profile must come from the room,
+  // not from the zeros, or nothing would be subtracted.
+  const rate = 16000;
+  const voice = voiceLike(8, rate);
+  const noise = roomNoise(voice.length, rate, 0.03);
+  const x = voice.map((v, i) => v + noise[i]);
+  x.fill(0, 7.2 * rate, 8 * rate);
+  const res = await Denoise.clean(x, rate, {});
+  assert.ok(res.profiled, 'a noise profile should have been measured');
+  assert.ok(res.noiseDb > -60 && res.noiseDb < -20, `profile level ${res.noiseDb}`);
 });
 
-test('spacing does not touch the cues it was given', () => {
-  const items = [
-    { file: 'a.png', start: 0, end: 2.0, text: 'a' },
-    { file: 'b.png', start: 2.0, end: 4.0, text: 'b' }
-  ];
-  Animation.space(items, 0.2);
-  assert.equal(items[0].end, 2.0, 'the original timing has to survive for the .srt and preview');
+await testAsync('cleaning can be cancelled', async () => {
+  const x = roomNoise(16000 * 120, 16000, 0.05);
+  let err = null;
+  try { await Denoise.clean(x, 16000, { isCancelled: () => true }); } catch (e) { err = e; }
+  assert.ok(err && /cancel/i.test(err.message));
+});
+
+
+/* ------------------------------------------------------------- the pop */
+
+const inflate = (b) => new Uint8Array(zlibMod.inflateSync(b));
+
+test('the PNG reader handles every row filter', () => {
+  const w = 37, h = 23, rgb = Buffer.alloc(w * h * 3);
+  for (let i = 0; i < rgb.length; i++) { rgb[i] = (i * 7 + (i >> 5)) & 255; }
+  const img = Png.decode(new Uint8Array(encodePng(w, h, rgb)), inflate);
+  assert.equal(img.width, w);
+  assert.equal(img.height, h);
+  for (let p = 0; p < w * h; p++) {
+    for (let c = 0; c < 3; c++) {
+      if (img.data[p * 4 + c] !== rgb[p * 3 + c]) { throw new Error(`pixel ${p} channel ${c} decoded wrong`); }
+    }
+  }
+});
+
+test('the PNG reader reads a real Chromium screenshot', () => {
+  // Written by a real encoder, not ours - zlib levels and filters of its own choosing.
+  const img = Png.decode(new Uint8Array(readFileSync('docs/screenshots/6-models.png')), inflate);
+  assert.ok(img.width > 300 && img.height > 300, `${img.width}x${img.height}`);
+});
+
+test('the pop curve starts small, overshoots, and settles at full size', () => {
+  const k = plain(Pop.curve(2.5));
+  assert.equal(Pop.valueAt(k, 0), 70);
+  assert.ok(Pop.valueAt(k, 1.5) > 100, 'it should overshoot');
+  assert.equal(Pop.valueAt(k, 2.5), 100);
+  assert.equal(Pop.valueAt(k, 10), 100);
+});
+
+async function popOn(opts, setup) {
+  const p = createPremiere(opts);
+  const v1 = p.addTrack(), v2 = p.addTrack();
+  const footage = p.footage(v1, 0, 600);
+  const spans = [[15, 75], [80, 140], [150, 230], [240, 290]];
+  const caps = spans.map(([a, b]) => p.caption(v2, a, b));
+  if (setup) { setup(p, caps, footage); }
+  const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-pop-'));
+  const log = [];
+  let report = null, error = null;
+  try {
+    report = await Pop.run({ host: p.host, readFrame: Pop.fileReader(fsMod, zlibMod, { pollMs: 1 }), tempDir: dir,
+                             log: (m) => log.push(m) },
+                           { cueStarts: spans.map(([a]) => a / 30), frames: 2.5 });
+  } catch (e) { error = e; }
+  return { p, caps, footage, report, error, log };
+}
+
+// local3600: the graphic's in-point reads 0, yet keys only land 3600 s on -
+// what people have reported for stills. Distinct from 'media' only then.
+for (const clock of ['media', 'sequence', 'local', 'local3600']) {
+  await testAsync(`the pop finds Premiere's keyframe clock and is verified on the render (${clock})`, async () => {
+    const { p, report, error, log } = await popOn({ trueClock: clock, graphicInPointSec: clock === 'local3600' ? 0 : 3600 });
+    assert.ok(!error, error && error.message);
+    assert.equal(report.status, 'verified', log.join('\n'));
+    assert.equal(report.clock, clock);
+    assert.equal(report.popped, 4);
+    // Every caption, measured straight off the fake's renderer, not off the report.
+    for (const start of [15, 80, 150, 240]) {
+      const rest = p.captionBox(start + 30);
+      const first = p.captionBox(start);
+      assert.ok(Math.abs(100 * first.w / rest.w - 70) < 3, `caption at ${start} starts at ${Math.round(100 * first.w / rest.w)}%`);
+      assert.ok(Math.abs(first.cy - rest.cy) < 0.01, 'the caption must grow in place, not slide');
+    }
+  });
+}
+
+await testAsync('keyframes that never render are caught and taken off again', async () => {
+  // How Premiere 26 has been reported to behave with scripted keyframes.
+  const { p, report, caps } = await popOn({ trueClock: 'none' });
+  assert.equal(report.status, 'failed');
+  assert.equal(report.popped, 0);
+  for (const c of caps) {
+    const scale = c.motion.props.find((x) => x.displayName === 'Scale');
+    assert.equal(scale.keys, null, 'no keyframes may be left behind');
+    assert.equal(scale.value, 100);
+  }
+});
+
+await testAsync('a selection is popped instead of guessing', async () => {
+  const { report, caps } = await popOn({ trueClock: 'media' }, (p, c) => { c[1].selected = true; });
+  assert.equal(report.popped, 1);
+  const untouched = caps[0].motion.props.find((x) => x.displayName === 'Scale');
+  assert.equal(untouched.keys, null, 'an unselected caption must be left alone');
+});
+
+await testAsync('selected footage is never popped along with selected captions', async () => {
+  const { report, footage } = await popOn({ trueClock: 'media' }, (p, c, f) => { c[2].selected = true; f.selected = true; });
+  assert.equal(report.popped, 1);
+  assert.equal(footage.motion.props.find((x) => x.displayName === 'Scale').keys, null);
+});
+
+await testAsync('Premiere 25.3 naming its frames "name.png.png" is handled', async () => {
+  const { report } = await popOn({ trueClock: 'media', doublePng: true });
+  assert.equal(report.status, 'verified');
+});
+
+await testAsync('without caption graphics it says what to do in Premiere', async () => {
+  const p = createPremiere({});
+  p.addTrack(); p.footage(0, 0, 300);
+  let err = null;
+  try { await Pop.run({ host: p.host, readFrame: async () => null, tempDir: '/tmp', log() {} }, { cueStarts: [1, 2] }); }
+  catch (e) { err = e; }
+  assert.match(err.message, /Upgrade Caption to Graphic/);
+});
+
+await testAsync('footage is never popped', async () => {
+  const { footage, report } = await popOn({ trueClock: 'media' });
+  assert.equal(report.status, 'verified');
+  const scale = footage.motion.props.find((x) => x.displayName === 'Scale');
+  assert.equal(scale.keys, null, 'the picture underneath must not be touched');
+  const anchor = footage.motion.props.find((x) => x.displayName === 'Anchor Point');
+  assert.deepEqual(plain(anchor.value), [0.5, 0.5]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed.`);

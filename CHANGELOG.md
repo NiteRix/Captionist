@@ -1,5 +1,85 @@
 # Changelog
 
+## 0.2.0
+
+Captions are real text now, Captionist listens past the background noise,
+and captions can pop in over two or three frames, checked against
+Premiere's own render.
+
+### Captions go in as text, not pictures
+
+The PNG route is gone completely: no more rendered images, no font scanner,
+no look presets, no dissolves. Captions go into the sequence as a native
+caption track — real text you can edit, restyle and spell-check in Premiere.
+**Add captions to sequence** is now the main button. **Save .srt** is
+unchanged.
+
+### Focus on the voice
+
+Before Whisper hears the timeline, the audio is cleaned up for speech.
+Rumble, handling noise and mains hum below 80 Hz are filtered off, along with
+hiss above 7.6 kHz. The steady background — fans, air conditioning, room tone
+— is measured from the quietest parts of the timeline and turned down by up
+to 15 dB wherever it outweighs the voice. The voice itself passes through.
+
+Measured on real speech with fan rumble, hum and hiss added:
+
+| Noise added | Noise in the pauses | Voice kept |
+|---|---|---|
+| Heavy (5 dB SNR) | −14.8 dB | 98.8% |
+| Moderate (10 dB) | −14.4 dB | 99.5% |
+| Light (20 dB) | −11.8 dB | 99.9% |
+
+Clean audio comes back unchanged. It costs about twelve seconds per hour of
+audio. The speech detector behind the hallucination guard now works on the
+cleaned audio too, where the gap between voice and room is wider. Switch it
+off with **Focus on the voice** in Accuracy.
+
+### The pop
+
+Each caption scales in over 2.5 frames by default (adjustable from 2 to 4):
+70% on its first frame, a touch past full size, then settled. It grows around
+the caption's own centre, so a caption at the bottom of the frame doesn't
+jump upwards.
+
+Premiere can't animate a caption track, and no script can turn captions into
+graphics — Adobe has confirmed there is no captions API. So there is one step
+in Premiere: select the captions and choose **Graphics and Titles › Upgrade
+Caption to Graphic**, then press **Pop captions**.
+
+**It is checked, not assumed.** Keyframes are where every earlier version of
+animated captions went wrong: the reference never says what clock a keyframe
+time is on, and keys on the wrong clock leave a caption invisible or stuck at
+the wrong size. So the pop starts with an experiment on one caption. It
+exports real frames through Premiere's renderer, with and without the caption,
+and measures the caption from the difference. It tries each candidate clock
+with a test animation — 40%, then 100% — and keeps the clock under which the
+exported frames really show it. Then it pops every caption and checks the
+result frame by frame, with a table in the panel showing what was asked for
+against what Premiere rendered.
+
+If Premiere stores the keyframes but doesn't render them on any clock — which
+has been reported for some versions — every caption is put back exactly as it
+was and the panel says so. **Remove pop** takes the pop off at any time.
+
+### How this was tested
+
+- `scripts/fake-premiere.mjs` is a stand-in for Premiere that really renders
+  frames, with Motion scale, position and anchor applied as keyframed, and a
+  hidden keyframe clock the pop has to discover from the pixels alone. The
+  pop finds and verifies it under all four candidate clocks, gives up
+  cleanly when keyframes never render, leaves footage untouched, and handles
+  Premiere 25.3's `name.png.png` frame filenames.
+- The panel itself was driven in Chromium with its pop calls routed into the
+  real `Captionist.jsx` against that fake. Pressing **Pop captions** produced
+  the verified table in the screenshots, and the renderer independently
+  showed the first caption at 70%, 94%, 103%, 100%.
+- 64 tests pass.
+
+This has not been run inside a real Premiere — that can't be done from where
+it was built. The pop's own check is the safeguard: it reports exactly what it
+measured, and never leaves a pop in place that it could not confirm.
+
 ## 0.1.4
 
 ### Fades no longer run into each other

@@ -7,7 +7,8 @@ leaves your computer — the only network request Captionist ever makes is
 fetching the speech model you asked for.
 
 Two shapes of caption: **short form**, a few words at a time for vertical
-video, and **long form**, normal readable subtitles. Both adjustable.
+video, and **long form**, normal readable subtitles. Both adjustable. Captions
+go in as real, editable text, and can pop in over two or three frames.
 
 Sibling to [Silencer](https://github.com/NiteRix/Silencer), which cuts the
 silence out of a timeline. They install separately and neither needs the other.
@@ -71,7 +72,8 @@ multilingual ones of the same size.
 4. Adjust the shape if you want — the preview updates instantly, without
    re-running the model.
 5. Fix anything the model misheard: click a caption in the preview and type.
-6. **Add to sequence**, or **Save .srt** to take elsewhere.
+6. **Add captions to sequence**, or **Save .srt** to take elsewhere.
+7. Optional: make them pop in — see below.
 
 ### Correcting the transcript
 
@@ -80,9 +82,8 @@ puts the line back, Tab moves to the next caption so a whole pass can be done
 from the keyboard. Corrected captions are marked, and **Revert edits** puts
 every one of them back.
 
-This matters most on the animated route, where the text is baked into a PNG —
-once a caption has been rendered, a typo means rendering the whole run again.
-Fixing it here costs nothing.
+Captions stay editable in Premiere too, but fixing them here is one pass
+instead of hunting through the timeline.
 
 Correcting spelling keeps the original word timings exactly. Adding or
 removing words redistributes the caption's own span across the new words in
@@ -125,26 +126,54 @@ simply running out of room. Plus widow control so a single short word is not
 left stranded, and frame snapping so Premiere never sees a part-frame
 boundary.
 
-**Insertion.** Three routes, because they trade off differently:
+**Noise.** Before Whisper listens, the timeline audio is cleaned up for
+speech. Anything below 80 Hz — rumble, handling noise, mains hum — is filtered
+off, along with hiss above 7.6 kHz. Then the steady background is measured
+from the quietest parts of the timeline and subtracted, frequency by
+frequency, by up to 15 dB. Where the voice is far louder than the room it
+passes through untouched. Measured on real speech with fan rumble, hum and
+hiss added at a 10 dB signal-to-noise ratio, the noise in the pauses drops by
+about 14 dB and the voice comes out 99.5% the same as it went in. Clean audio
+comes back unchanged. It takes about twelve seconds per hour of audio.
 
-| Route | Editable text | Animated | Styled |
-|---|---|---|---|
-| **Add animated captions** | no | yes | fully |
-| **Add as caption track** | yes | no | Premiere's caption styling |
-| **Save .srt** | yes | no | wherever you take it |
+Steady noise is what this removes. Music, crosstalk or a dog barking are not
+steady, and are left to the hallucination guard. Switch it off with **Focus on
+the voice** in Accuracy.
 
-Premiere has no scriptable way to build a styled text layer, so the animated
-route draws each caption itself and brings it in as an image. That costs
-editability and buys complete control of the look plus motion, without anyone
-having to author a Motion Graphics Template first.
+**Insertion.** Captions go into the sequence as a native caption track: real
+text, editable and styled in Premiere like any other captions. **Save .srt**
+writes the same captions to a file instead.
 
-**Animation.** Each graphic gets keyframes on Premiere's own Motion and
-Opacity properties — a few keyframes per clip rather than thirty images a
-second, and still tweakable in Premiere afterwards. Five presets (none, fade,
-pop, punch, rise) with an intensity slider that scales how far each property
-departs from rest. The entrance and exit are capped at 80% of a caption's
-life, so a third-of-a-second short-form caption still animates instead of
-spending its whole existence mid-move.
+### Making them pop
+
+Premiere cannot animate a caption track, and its scripting API has no way to
+turn captions into graphics. So the pop takes one step in Premiere:
+
+1. **Add captions to sequence.**
+2. Select the captions and choose **Graphics and Titles › Upgrade Caption to
+   Graphic**. Premiere turns each one into an editable text graphic.
+3. Press **Pop captions** in Captionist.
+
+Each caption then scales in over the length you set — 2.5 frames by default:
+70% on its first frame, a touch past full size, then settled at 100%. It
+scales around the caption's own centre, so a caption at the bottom of the
+frame grows in place rather than jumping upwards. **Remove pop** takes it off
+again.
+
+**How it knows the pop works.** Keyframes are where every earlier attempt at
+animated captions went wrong: the scripting reference never says what clock a
+keyframe time is measured on, and keys on the wrong clock either do nothing or
+hold a caption at the wrong size for its whole life. So Captionist does not
+guess. On one caption it exports real frames through Premiere's own renderer,
+with and without the caption, and measures the difference. It tries each
+candidate clock with an unmistakable test — the caption held at 40%, then 100%
+— and keeps the clock under which the exported frames really show that. Only
+then does it pop every caption, and it checks the result frame by frame,
+showing you what it asked for against what Premiere rendered.
+
+If Premiere stores the keyframes but does not render them on any clock —
+which has been reported for some versions — every caption is put back as it
+was and the panel says so. Nothing is left half-done.
 
 ---
 
@@ -158,51 +187,10 @@ spending its whole existence mid-move.
 Rough speeds on a modern CPU: tiny ~10–20× realtime, base ~7–12×,
 small ~3–5×, large-v3-turbo ~3–5×, large-v3 ~0.5–1×.
 
-### The look
-
-Three presets — **Clean**, **Punch** (heavy, uppercase, for vertical video)
-and **Boxed** (a plate behind the text) — as starting points, then everything
-is adjustable and previewed live against your sequence's own aspect ratio:
-
-| | |
-|---|---|
-| **Font** | Every font installed on the machine, with its real styles |
-| **Style** | The weights and italics that font actually has — not faked |
-| Size, position, distance from edge | |
-| Letter spacing, line height | |
-| Text, highlight and outline colours | |
-| Outline thickness, drop shadow | |
-| Uppercase | |
-
-The font list starts with **Don't change**, which leaves the look preset's own
-font alone. Picking a family repopulates **Style** with what that family really
-ships — Montserrat gives you nine weights, Impact gives you one — so you can
-never select a weight the font does not have and get a synthesised fake.
-
-Captionist reads the font files to build that list, because a browser cannot
-enumerate system fonts. It parses each file's `name` and `OS/2` tables for the
-family, style, weight and italic flag, reading only the few kilobytes it needs
-rather than the whole file. Fonts are scanned the first time you open **Look
-and motion**, not at startup, and there is a **Rescan** button for when you
-install something new.
-
-**Highlight each word as it is spoken** turns a multi-word caption into one
-graphic per word, each starting when that word is said. In short form, where
-captions are one to three words anyway, this is the karaoke look.
-
-Fades are applied as Premiere's own Cross Dissolve rather than as opacity
-keyframes. A transition belongs to the clip edge, so there is no keyframe
-timing to get wrong, and unlike a keyframe it can be verified afterwards —
-`Track.transitions` is readable, so a transition that did not take shows up at
-once. Pop, Punch and Rise still keep keyframes for the scale and position
-moves a transition cannot do. Turn it off with **Fade with Premiere's own
-dissolve**.
-
 ## Not yet
 
-- **Motion Graphics Template output**, which would give animation *and*
-  editable text. It needs a `.mogrt` authored once in Premiere, which cannot
-  be generated by code.
+- **A pop without the Upgrade step.** That needs an API Premiere does not
+  have yet.
 - **macOS binaries.** Homebrew for now.
 - **Speaker labels.**
 

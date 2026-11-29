@@ -533,3 +533,32 @@ textarea#prompt:focus { outline: none; border-color: var(--accent); }
   border-radius: 3px;
   padding: 1px 4px;
 }
+
+/* ------------------------------------------------------------------ pop */
+
+.steps {
+  margin: 6px 0 10px;
+  padding-left: 18px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.steps li { margin: 3px 0; }
+.steps b { color: var(--text); font-weight: 600; }
+
+.actions-row { display: flex; gap: 6px; }
+.actions-row .btn { flex: 1; }
+
+.pop-result {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  font-size: 11px;
+}
+.pop-result.is-verified { border-color: #4caf7d; }
+.pop-result.is-mismatch { border-color: var(--accent); }
+.pop-result.is-failed { border-color: var(--danger); }
+.pop-verdict { margin-bottom: 6px; }
+.pop-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.pop-table th { text-align: left; color: var(--text-dim); font-weight: 500; padding: 2px 0; }
+.pop-table td { padding: 2px 0; border-top: 1px solid var(--border); }
