@@ -803,15 +803,18 @@
     return {
       host: global.Host,
       readFrame: global.Pop.fileReader(node.fs, node.zlib),
+      // Built here with Node's own separator: on Windows a path mixing / and
+      // \\ is not something to hand to an undocumented export call.
+      framePath: function (name) { return node.path.join(dir, name); },
       tempDir: dir,
       log: logLine,
       progress: progress
     };
   }
 
-  function cueStarts() {
+  function cueSpans() {
     if (!cues) { return []; }
-    return cues.map(function (c) { return c.start; });
+    return cues.map(function (c) { return [c.start, c.end]; });
   }
 
   function showPopResult(report) {
@@ -846,11 +849,12 @@
     try { env = popEnv(); }
     catch (e) { setBusy(false); status(e.message, 'error'); return; }
 
-    global.Pop.run(env, { cueStarts: cueStarts(), frames: settings.popFrames }).then(function (report) {
+    global.Pop.run(env, { cues: cueSpans(), frames: settings.popFrames }).then(function (report) {
       hideProgress();
       global.Host.drainLog().forEach(logLine);
       showPopResult(report);
       status(report.message, report.status === 'verified' ? 'good' : (report.status === 'failed' ? 'error' : 'warn'));
+      logLine('Pop: ' + report.status + (report.clock ? ' on the ' + report.clock + ' clock' : '') + '.');
       if (report.status !== 'verified') { $('log-card').open = true; }
     }).catch(function (err) {
       hideProgress();
@@ -863,7 +867,7 @@
   function unpopCaptions() {
     if (busy) { return; }
     setBusy(true);
-    global.Host.popTargets({ cueStarts: cueStarts() }).then(function (res) {
+    global.Host.popTargets({ cues: cueSpans() }).then(function (res) {
       if (!res.targets.length) { throw new Error('No caption graphics found to take the pop off.'); }
       return global.Host.popClear({ targets: res.targets });
     }).then(function (res) {

@@ -52,7 +52,8 @@ export function encodePng(w, h, rgb, level) {
 
 export function createPremiere(opts) {
   const o = Object.assign({ fps: 30, width: 640, height: 360, trueClock: 'media', graphicInPointSec: 3600,
-                            doublePng: false, pngLevel: undefined }, opts);
+                            doublePng: false, pngLevel: undefined, asyncExportMs: 0,
+                            exportThrows: false }, opts);
   const tpf = Math.round(TPS / o.fps);
   const W = o.width, H = o.height;
 
@@ -106,7 +107,10 @@ export function createPremiere(opts) {
       get end() { return timeOf(c.endF * tpf); },
       get inPoint() { return timeOf(Math.round(c.inSec * TPS)); },
       get disabled() { return c.disabled; },
-      set disabled(v) { c.disabled = !!v; },
+      set disabled(v) {
+        if (ops.inFlight) { ops.changedWhileRendering = (ops.changedWhileRendering || 0) + 1; }
+        c.disabled = !!v;
+      },
       isSelected: () => c.selected,
       projectItem: { getMediaPath: () => c.media },
       components: coll([opacity, motion].map((comp) => ({ displayName: comp.displayName, properties: coll(comp.props) })))
@@ -158,15 +162,28 @@ export function createPremiere(opts) {
   const seqDom = {
     name: 'Interview', timebase: String(tpf), frameSizeHorizontal: W, frameSizeVertical: H,
     get videoTracks() { const a = tracks.map((t) => { const cl = t.clips.map((c) => c.dom); cl.numItems = cl.length; return { clips: cl }; }); a.numTracks = a.length; return a; },
-    setPlayerPosition(ticks) { player = Math.round(Number(ticks) / tpf); return true; },
+    setPlayerPosition(ticks) {
+      if (ops.inFlight) { ops.changedWhileRendering = (ops.changedWhileRendering || 0) + 1; }
+      player = Math.round(Number(ticks) / tpf); return true;
+    },
     getPlayerPosition: () => timeOf(player * tpf)
   };
   const qeSeq = {
     get CTI() { return { timecode: tcOf(player) }; },
     exportFramePNG(tc, path) {
+      // What Premiere 26.0.1 does: the QE call throws.
+      if (o.exportThrows) { throw new Error('Unknown error exception'); }
       const [h, m, s, fr] = tc.split(':').map(Number), f = ((h * 60 + m) * 60 + s) * o.fps + fr;
-      writeFileSync(path + (o.doublePng ? '.png.png' : '.png'), encodePng(W, H, render(f), o.pngLevel));
+      const write = () => {
+        writeFileSync(path + (o.doublePng ? '.png.png' : '.png'), encodePng(W, H, render(f), o.pngLevel));
+        ops.inFlight--;
+      };
       ops.exports++;
+      ops.inFlight = (ops.inFlight || 0) + 1;
+      ops.maxInFlight = Math.max(ops.maxInFlight || 0, ops.inFlight);
+      // asyncExportMs: the call returns at once and the frame is rendered
+      // later, from whatever the timeline looks like by then.
+      if (o.asyncExportMs) { setTimeout(write, o.asyncExportMs); } else { write(); }
       return true;
     }
   };
@@ -189,7 +206,11 @@ export function createPremiere(opts) {
     fps: o.fps, tpf, ops, W, H,
     /** The JSON string a host function returns, as CEP's evalScript would hand it over. */
     raw: (fn, json) => sandbox.$.captionist[fn](json),
-    host: { popTargets: call('popTargets'), popRender: call('popRender'), popKeys: call('popKeys'), popClear: call('popClear') },
+    host: {
+      popTargets: call('popTargets'), popShow: call('popShow'), popExport: call('popExport'),
+      popPlayer: call('popPlayer'), popKeys: call('popKeys'), popClear: call('popClear')
+    },
+    get playerFrame() { return player; },
     addTrack() { tracks.push({ clips: [] }); return tracks.length - 1; },
     footage(track, startF, endF) { return makeClip(track, { startF, endF, media: '/fake/cam.mp4' }); },
     caption(track, startF, endF, extra) { return makeClip(track, Object.assign({ startF, endF, inSec: o.graphicInPointSec }, extra)); },

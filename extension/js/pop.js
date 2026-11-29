@@ -98,17 +98,23 @@
 
   /**
    * env = {
-   *   host:      { popTargets, popRender, popKeys, popClear } (promise-returning),
+   *   host:      { popTargets, popShow, popExport, popPlayer, popKeys, popClear }
+   *              (promise-returning),
    *   readFrame: function (path) -> Promise<{ width, height, data } | null>,
-   *   tempDir:   folder for exported frames,
+   *              resolves only once the exported file is complete,
+   *   framePath: function (name) -> full path for an exported frame,
+   *   settle:    function (ms) -> Promise, a pause (defaults to setTimeout),
    *   log:       function (msg),
    *   progress:  function (fraction, msg)
    * }
-   * opts = { cueStarts: [seconds], frames: pop length in frames }
+   * opts = { cues: [[start, end] seconds], frames: pop length in frames }
    *
    * Resolves to a report:
-   *   { status: 'verified' | 'mismatch' | 'failed', clock, popped, rows, center, message }
+   *   { status: 'verified' | 'mismatch' | 'failed' | 'unchecked', clock, popped, rows, center, message }
    * 'verified' means every frame of the pop rendered within tolerance.
+   * 'unchecked' means Premiere would not export frames at all (Premiere 26
+   * refuses the call), so the pop was applied on the best-supported clock
+   * and the editor is asked to look.
    */
   function run(env, opts) {
     var host = env.host, log = env.log || function () {}, progress = env.progress || function () {};
@@ -117,19 +123,38 @@
     var info, probe, tpf, fps, startTicks, mid, center, ref, offAt = {};
     var tagN = 0;
     var touched = false;       // keyframes may be on the probe caption
+    var hidden = false;        // the probe caption is switched off right now
+    var playhead = null;       // where the playhead was, to put it back
+    var settle = env.settle || function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
 
     function ticksAt(frame) { return String(startTicks + Math.round(frame * tpf)); }
 
-    function render(frames, hide) {
-      var times = [], i;
-      for (i = 0; i < frames.length; i++) { times.push(ticksAt(frames[i])); }
-      tagN++;
-      return host.popRender({ target: probe, times: times, hide: !!hide, dir: env.tempDir,
-                              tag: 'captionist-pop-' + tagN + (hide ? 'off' : 'on') }).then(function (res) {
-        return Promise.all(res.frames.map(function (fr) {
-          return fr.ok ? env.readFrame(fr.path) : Promise.resolve(null);
-        }));
+    function setHidden(on) {
+      if (hidden === on) { return Promise.resolve(); }
+      return host.popShow({ target: probe, hidden: on }).then(function () {
+        hidden = on;
+        return settle(150);            // let Premiere finish with the change
       });
+    }
+
+    /**
+     * Strictly one frame at a time: export, wait until the file is complete,
+     * only then touch anything else. Premiere may still be rendering after
+     * the export call returns, and the timeline must not change under it.
+     */
+    function render(frames, hide) {
+      var out = [];
+      var chain = setHidden(!!hide);
+      frames.forEach(function (f) {
+        chain = chain.then(function () {
+          tagN++;
+          var file = env.framePath('captionist-pop-' + tagN);
+          return host.popExport({ time: ticksAt(f), path: file }).then(function (res) {
+            return res.exported ? env.readFrame(file) : null;
+          }).then(function (img) { out.push(img); });
+        });
+      });
+      return chain.then(function () { return setHidden(false); }).then(function () { return out; });
     }
 
     /** Rendered size of the caption on these frames, as a percentage of full size. */
@@ -172,7 +197,10 @@
     }
 
     progress(0.02, 'Finding the caption graphics');
-    return host.popTargets({ cueStarts: opts.cueStarts || [] }).then(function (res) {
+    return host.popPlayer({}).then(function (p) {
+      playhead = p.time;
+      return host.popTargets({ cues: opts.cues || [], cueStarts: opts.cueStarts || [] });
+    }).then(function (res) {
       info = res;
       if (!info.targets.length) {
         throw new Error('No caption graphics found. In Premiere, select the captions and choose ' +
@@ -197,6 +225,9 @@
     }).then(function () {
       return render([mid], false);
     }).then(function (imgs) {
+      if (!imgs[0] && !offAt[mid] && !offAt[0]) {
+        return unchecked();
+      }
       ref = measure(imgs[0], offAt[mid]);
       if (!ref) {
         throw new Error('Premiere exported frames, but the caption did not show up in them, so the pop ' +
@@ -207,6 +238,7 @@
           Math.round(ref.cx * 100) + '% across, ' + Math.round(ref.cy * 100) + '% down.');
       return tryClock(0);
     }).then(function (clock) {
+      if (clock && typeof clock === 'object') { return clock; }     // the unchecked report
       if (!clock) {
         return host.popClear({ targets: info.targets }).then(function () {
           return {
@@ -250,12 +282,51 @@
               : 'Popped ' + applied.written + ' caption(s), checked frame by frame in Premiere’s own render.'
           };
         });
-    }).catch(function (err) {
-      // Never leave a half-finished experiment on the timeline.
-      if (!touched || !info) { throw err; }
-      return host.popClear({ targets: info.targets }).then(function () { throw err; },
-                                                           function () { throw err; });
+    }).then(function (report) {
+      return restore().then(function () { return report; });
+    }, function (err) {
+      // Never leave a half-finished experiment on the timeline: the caption
+      // switched off, test keyframes on it, or the playhead somewhere else.
+      return restore().then(function () {
+        if (!touched || !info) { return null; }
+        return host.popClear({ targets: info.targets });
+      }).then(function () { throw err; }, function () { throw err; });
     });
+
+    /**
+     * Premiere would not export a single frame, so nothing can be measured.
+     * Leaving the editor with no pop at all helps nobody: apply it on the
+     * clock Premiere itself keeps keyframes on - the clip's media time - and
+     * say plainly that it is unchecked and how to undo it.
+     */
+    function unchecked() {
+      log('Premiere would not export frames to check the pop (this is how Premiere 26 behaves), ' +
+          'so it was applied without the check.');
+      touched = true;
+      return host.popKeys({ targets: info.targets, clock: 'media', keys: secondsKeys(keys), center: null })
+        .then(function (res) {
+          touched = false;
+          if (res.failed) { log(res.failed + ' caption(s) could not be popped: ' + res.firstError); }
+          progress(1, 'Done');
+          return {
+            status: 'unchecked', clock: 'media', popped: res.written, rows: [], center: null,
+            message: 'Popped ' + res.written + ' caption(s), but Premiere would not export frames to check it. ' +
+                     'Play the first caption: if it does not pop, press Remove pop and send the Details log.'
+          };
+        });
+    }
+
+    function restore() {
+      var step = Promise.resolve();
+      if (hidden && probe) {
+        step = step.then(function () { return host.popShow({ target: probe, hidden: false }); })
+                   .then(function () { hidden = false; }, function () {});
+      }
+      if (playhead !== null) {
+        step = step.then(function () { return host.popPlayer({ time: playhead }); }).then(null, function () {});
+      }
+      return step;
+    }
   }
 
   /**

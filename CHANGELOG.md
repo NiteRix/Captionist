@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.2.1
+
+Fixes the pop on Premiere 26, from a real log.
+
+**It picked the wrong clip.** The pop matched caption graphics on start time
+alone, so a 35-second clip with no file behind it — a title, a nested
+sequence — that happened to start at 0:00 was taken for "the caption
+graphic". A graphic now counts only if it starts *and* ends where a caption
+does, which is exactly what Premiere's Upgrade Caption to Graphic produces.
+With nothing upgraded yet, it says to run that step instead of grabbing
+something else.
+
+**Premiere 26 will not export frames.** `exportFramePNG` throws "Unknown error
+exception" in Premiere 26.0.1, so the render check cannot run there. 0.2.0
+refused to pop at all in that case. Now the pop is applied on the clock
+Premiere keeps keyframes on — the clip's media time — and marked
+**unchecked**: the panel asks you to play the first caption, and **Remove
+pop** takes it off if it did not work. Where frame export works, the full
+render check runs exactly as before.
+
+**One frame at a time.** Premiere may render an exported frame after the
+export call returns. 0.2.0 fired several exports back to back and switched
+the caption on and off around them, which changes the timeline under a render
+that may still be running. Now each frame is exported on its own, the panel
+waits until the file is complete before touching anything else, and the
+caption and playhead are always put back, even if something fails. Frame
+paths are built with Windows' own separator.
+
+A new test runs the pop against a stand-in Premiere that renders 30 ms after
+the export call returns: 0.2.0 had two renders in flight at once and changed
+the timeline under them five times; 0.2.1 never does either. 70 tests pass.
+
 ## 0.2.0
 
 Captions are real text now, Captionist listens past the background noise,

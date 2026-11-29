@@ -711,8 +711,9 @@ async function popOn(opts, setup) {
   let report = null, error = null;
   try {
     report = await Pop.run({ host: p.host, readFrame: Pop.fileReader(fsMod, zlibMod, { pollMs: 1 }), tempDir: dir,
+                             framePath: (n) => pathMod.join(dir, n), settle: () => Promise.resolve(),
                              log: (m) => log.push(m) },
-                           { cueStarts: spans.map(([a]) => a / 30), frames: 2.5 });
+                           { cues: spans.map(([a, b]) => [a / 30, b / 30]), frames: 2.5 });
   } catch (e) { error = e; }
   return { p, caps, footage, report, error, log };
 }
@@ -770,7 +771,7 @@ await testAsync('without caption graphics it says what to do in Premiere', async
   const p = createPremiere({});
   p.addTrack(); p.footage(0, 0, 300);
   let err = null;
-  try { await Pop.run({ host: p.host, readFrame: async () => null, tempDir: '/tmp', log() {} }, { cueStarts: [1, 2] }); }
+  try { await Pop.run({ host: p.host, readFrame: async () => null, tempDir: '/tmp', framePath: (n) => '/tmp/' + n, log() {} }, { cueStarts: [1, 2] }); }
   catch (e) { err = e; }
   assert.match(err.message, /Upgrade Caption to Graphic/);
 });
@@ -782,6 +783,68 @@ await testAsync('footage is never popped', async () => {
   assert.equal(scale.keys, null, 'the picture underneath must not be touched');
   const anchor = footage.motion.props.find((x) => x.displayName === 'Anchor Point');
   assert.deepEqual(plain(anchor.value), [0.5, 0.5]);
+});
+
+
+await testAsync('nothing on the timeline changes while a frame is still rendering', async () => {
+  // Premiere may render an exported frame after the call returns. Moving the
+  // playhead or switching a clip on or off under that render is the likely
+  // crash, so this fake renders 30 ms late and counts any change made meanwhile.
+  const { p, report, error } = await popOn({ trueClock: 'media', asyncExportMs: 30 });
+  assert.ok(!error, error && error.message);
+  assert.equal(report.status, 'verified');
+  assert.equal(p.ops.maxInFlight, 1, `${p.ops.maxInFlight} exports were rendering at once`);
+  assert.equal(p.ops.changedWhileRendering || 0, 0, 'the timeline was changed under a render');
+});
+
+await testAsync('the caption is shown again and the playhead put back, even on failure', async () => {
+  const { p, caps, report } = await popOn({ trueClock: 'none' }, (pp) => { pp.host.popPlayer({ time: String(123 * pp.tpf) }); });
+  assert.equal(report.status, 'failed');
+  assert.ok(caps.every((c) => !c.disabled), 'a caption was left switched off');
+  assert.equal(p.playerFrame, 123, 'the playhead was not put back');
+});
+
+
+await testAsync('Premiere 26 refusing to export frames still gets a pop, marked unchecked', async () => {
+  // The exact failure from Premiere 26.0.1: exportFramePNG throws.
+  const { p, report, error } = await popOn({ trueClock: 'media', exportThrows: true });
+  assert.ok(!error, error && error.message);
+  assert.equal(report.status, 'unchecked');
+  assert.equal(report.popped, 4);
+  // On the clock Premiere keeps keyframes on, the pop really renders.
+  const rest = p.captionBox(150 + 30), first = p.captionBox(150);
+  assert.ok(Math.abs(100 * first.w / rest.w - 70) < 3, `starts at ${Math.round(100 * first.w / rest.w)}%`);
+});
+
+await testAsync('a long clip that merely starts at 0:00 is not mistaken for a caption', async () => {
+  // From a real log: one 35 s clip with no file behind it (a title, a nest)
+  // was picked as "the caption graphic" because it started where a caption did.
+  const p = createPremiere({});
+  const v1 = p.addTrack(), v2 = p.addTrack();
+  p.footage(v1, 0, 2010);
+  p.caption(v2, 0, 1077);                     // 35.9 s, no media path
+  let err = null;
+  try {
+    await Pop.run({ host: p.host, readFrame: async () => null, tempDir: '/tmp', framePath: (n) => '/tmp/' + n,
+                    settle: () => Promise.resolve(), log() {} },
+                  { cues: [[0, 1.2], [1.3, 2.9], [3.0, 4.4]] });
+  } catch (e) { err = e; }
+  assert.ok(err, 'it should have refused');
+  assert.match(err.message, /Upgrade Caption to Graphic/);
+});
+
+await testAsync('upgraded captions are found by their start and end, even beside a long title', async () => {
+  // Targeting only: the fake draws every graphic as the same white block, so
+  // a title stacked over the captions would hide them from the render check.
+  const p = createPremiere({});
+  p.addTrack(); p.footage(0, 0, 600);
+  const capTrack = p.addTrack(), titleTrack = p.addTrack();
+  const spans = [[15, 75], [80, 140], [150, 230], [240, 290]];
+  spans.forEach(([a, b]) => p.caption(capTrack, a, b));
+  p.caption(titleTrack, 15, 1077);            // a title starting exactly where the first caption does
+  const res = await p.host.popTargets({ cues: spans.map(([a, b]) => [a / 30, b / 30]) });
+  assert.equal(res.targets.length, 4, 'only the four captions, not the long title');
+  assert.ok(res.targets.every((t) => t.track === capTrack));
 });
 
 console.log(`\n${passed} passed, ${failed} failed.`);

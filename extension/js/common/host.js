@@ -62,7 +62,9 @@
     getSequenceInfo: function () { return call('getSequenceInfo'); },
     importSubtitles: function (opts) { return call('importSubtitles', opts); },
     popTargets: function (opts) { return call('popTargets', opts); },
-    popRender: function (opts) { return call('popRender', opts); },
+    popShow: function (opts) { return call('popShow', opts); },
+    popExport: function (opts) { return call('popExport', opts); },
+    popPlayer: function (opts) { return call('popPlayer', opts); },
     popKeys: function (opts) { return call('popKeys', opts); },
     popClear: function (opts) { return call('popClear', opts); },
     drainLog: function () { var l = hostLog; hostLog = []; return l; }

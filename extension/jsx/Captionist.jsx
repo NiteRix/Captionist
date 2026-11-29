@@ -76,7 +76,7 @@ $.captionist = (function () {
             app: String(app.version),
             hasSequence: !!seq,
             sequenceName: seq ? String(seq.name) : '',
-            scriptVersion: '0.2.0'
+            scriptVersion: '0.2.1'
         });
     }
 
@@ -421,9 +421,13 @@ $.captionist = (function () {
 
     /**
      * Which clips to pop: the selected video clips if there are any, otherwise
-     * text graphics that start where the captions start.
+     * text graphics that start AND end where a caption does.
      *
-     * opts = { cueStarts: [seconds] }
+     * Matching both ends matters. Upgraded captions keep their caption's exact
+     * span, while a title, adjustment layer or nested sequence that merely
+     * happens to start at 0:00 does not end where a caption ends.
+     *
+     * opts = { cues: [[startSec, endSec]] }   (cueStarts: [sec] still accepted)
      */
     function popTargets(optsJson) {
         var opts = {};
@@ -453,7 +457,11 @@ $.captionist = (function () {
             // Graphics have no file behind them; footage does. Of the tracks
             // holding graphics that start where captions start, take the one
             // with the most - upgraded captions all land on one track.
-            var starts = opts.cueStarts || [];
+            var spans = opts.cues || [];
+            if (!spans.length && opts.cueStarts) {
+                for (i = 0; i < opts.cueStarts.length; i++) { spans.push([opts.cueStarts[i], null]); }
+            }
+            var slack = tpf * 2;
             var best = [], found;
             for (t = 0; t < tracks; t++) {
                 found = [];
@@ -462,12 +470,12 @@ $.captionist = (function () {
                     try {
                         c = seq.videoTracks[t].clips[i];
                         if (mediaPathOfClip(c)) { continue; }
-                        var s = timeToTicks(c.start);
-                        for (var k = 0; k < starts.length; k++) {
-                            if (Math.abs(starts[k] * TICKS_PER_SECOND - s) <= tpf * 1.5) {
-                                found.push(describeTarget(c, t));
-                                break;
-                            }
+                        var s = timeToTicks(c.start), e = timeToTicks(c.end);
+                        for (var k = 0; k < spans.length; k++) {
+                            if (Math.abs(spans[k][0] * TICKS_PER_SECOND - s) > slack) { continue; }
+                            if (spans[k][1] !== null && Math.abs(spans[k][1] * TICKS_PER_SECOND - e) > slack) { continue; }
+                            found.push(describeTarget(c, t));
+                            break;
                         }
                     } catch (e3) {}
                 }
@@ -492,49 +500,64 @@ $.captionist = (function () {
         });
     }
 
-    /**
-     * Exports frames of the sequence as Premiere renders them.
+    /*
+     * Frame export, one call per frame, and nothing else in the same call.
      *
-     * opts = { target, times: [ticks], hide: bool, dir, tag }
-     *
-     * With `hide` the caption is disabled for the export, which gives the
-     * picture underneath it - the difference between the two is the caption.
+     * exportFramePNG may hand the render to a background thread and return
+     * before the frame is written - Adobe does not say. Changing the timeline
+     * while that render is in flight (moving the playhead to the next frame,
+     * switching the caption back on) is exactly the kind of thing that can
+     * take Premiere down. So each of these does one small thing, and the panel
+     * waits for the exported file to be complete on disk before it asks for
+     * anything else.
      */
-    function popRender(optsJson) {
+
+    function qeSequence() {
+        try { app.enableQE(); return qe.project.getActiveSequence(); } catch (e) { return null; }
+    }
+
+    /** opts = { target, hidden } - shows or hides the caption being checked. */
+    function popShow(optsJson) {
         var opts;
         try { opts = JSON.parse(optsJson); } catch (e) { return fail('Bad options: ' + e); }
         var seq = activeSequence();
         if (!seq) { return fail('No sequence is open.'); }
         var clip = targetClip(seq, opts.target);
         if (!clip) { return fail('The caption being checked has moved or gone.'); }
+        try { clip.disabled = !!opts.hidden; }
+        catch (e1) { return fail('Could not ' + (opts.hidden ? 'hide' : 'show') + ' the caption: ' + e1); }
+        return reply({ ok: true, hidden: !!opts.hidden });
+    }
 
-        var qeSeq = null;
-        try { app.enableQE(); qeSeq = qe.project.getActiveSequence(); } catch (e1) {}
+    /** opts = { time: ticks, path } - exports exactly one frame. */
+    function popExport(optsJson) {
+        var opts;
+        try { opts = JSON.parse(optsJson); } catch (e) { return fail('Bad options: ' + e); }
+        var seq = activeSequence();
+        if (!seq) { return fail('No sequence is open.'); }
+        var qeSeq = qeSequence();
         if (!qeSeq || typeof qeSeq.exportFramePNG !== 'function') {
             return fail('This Premiere cannot export frames from a script, so the pop cannot be checked.');
         }
+        var tc = '', ok = false;
+        try {
+            seq.setPlayerPosition(String(opts.time));
+            tc = String(qeSeq.CTI.timecode);
+            ok = qeSeq.exportFramePNG(tc, opts.path) !== false;
+        } catch (e1) { note('Frame export failed at ' + tc + ': ' + e1); }
+        return reply({ ok: true, exported: ok, timecode: tc });
+    }
 
-        var before = null, wasDisabled = false;
-        try { before = seq.getPlayerPosition(); } catch (e2) {}
-        try { wasDisabled = clip.disabled === true; } catch (e3) {}
-        if (opts.hide) { try { clip.disabled = true; } catch (e4) { return fail('Could not hide the caption: ' + e4); } }
-
-        var out = [], i, tc, path, ok;
-        for (i = 0; i < opts.times.length; i++) {
-            path = opts.dir + '/' + opts.tag + '_' + i;
-            ok = false;
-            tc = '';
-            try {
-                seq.setPlayerPosition(String(opts.times[i]));
-                tc = String(qeSeq.CTI.timecode);
-                ok = qeSeq.exportFramePNG(tc, path) !== false;
-            } catch (e5) { note('Frame export failed at ' + tc + ': ' + e5); }
-            out.push({ time: String(opts.times[i]), timecode: tc, path: path, ok: ok });
-        }
-
-        try { clip.disabled = wasDisabled; } catch (e6) {}
-        try { if (before) { seq.setPlayerPosition(String(timeToTicks(before))); } } catch (e7) {}
-        return reply({ ok: true, frames: out });
+    /** opts = { time: ticks | null } - reads the playhead, or puts it back. */
+    function popPlayer(optsJson) {
+        var opts = {};
+        try { opts = JSON.parse(optsJson || '{}'); } catch (e) {}
+        var seq = activeSequence();
+        if (!seq) { return fail('No sequence is open.'); }
+        try {
+            if (opts.time !== undefined && opts.time !== null) { seq.setPlayerPosition(String(opts.time)); }
+            return reply({ ok: true, time: String(timeToTicks(seq.getPlayerPosition())) });
+        } catch (e1) { return reply({ ok: true, time: null }); }
     }
 
     /** Seconds on the chosen clock for the start of the clip. */
@@ -618,7 +641,9 @@ $.captionist = (function () {
         getSequenceInfo: getSequenceInfo,
         importSubtitles: importSubtitles,
         popTargets: popTargets,
-        popRender: popRender,
+        popShow: popShow,
+        popExport: popExport,
+        popPlayer: popPlayer,
         popKeys: popKeys,
         popClear: popClear
     };

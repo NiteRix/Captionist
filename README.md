@@ -175,6 +175,11 @@ If Premiere stores the keyframes but does not render them on any clock —
 which has been reported for some versions — every caption is put back as it
 was and the panel says so. Nothing is left half-done.
 
+**Premiere 26** will not export frames from a script, so the check cannot run
+there. The pop is still applied, on the clock Premiere keeps keyframes on, and
+marked **unchecked**: play the first caption to see it, and press **Remove
+pop** if it did not work.
+
 ---
 
 ## Requirements

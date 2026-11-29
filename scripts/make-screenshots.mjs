@@ -93,7 +93,7 @@ const stub = ({ sequence, tmp }) => {
         return;
       }
       const answers = {
-        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.2.0', log: [] },
+        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.2.1', log: [] },
         getSequenceInfo: { ...sequence, log: [] },
         importSubtitles: { ok: true, imported: true, attached: true, log: [] }
       };
@@ -138,11 +138,9 @@ await page.exposeFunction('__host', (fn, opts) => {
   // The panel sends a JSON string inside a JS string literal; it arrives here already as that JSON.
   const out = premiere.raw(fn, typeof opts === 'string' ? opts : JSON.stringify(opts));
   const files = {};
-  if (fn === 'popRender') {
-    for (const fr of JSON.parse(out).frames || []) {
-      const file = fr.path + '.png';
-      if (existsSync(file)) { files[file] = readFileSync(file).toString('base64'); unlinkSync(file); }
-    }
+  if (fn === 'popExport') {
+    const file = JSON.parse(typeof opts === 'string' ? opts : JSON.stringify(opts)).path + '.png';
+    if (existsSync(file)) { files[file] = readFileSync(file).toString('base64'); unlinkSync(file); }
   }
   return { out, files };
 });
