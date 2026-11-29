@@ -9,10 +9,12 @@
  * reconstructed. It also punctuates and capitalises, and it does not invent
  * sentences over silence the way Whisper can.
  *
- * The model reads at most a few minutes comfortably, so the timeline is cut
- * into pieces of 15-45 s - always in the middle of a pause, never through a
- * word - and the pieces go to the tool a few minutes at a time so the
- * progress bar moves and the tool never has to hold a long video at once.
+ * The timeline is cut into pieces of 8-25 s - always in the middle of a
+ * pause, never through a word - and the pieces go to the tool a few minutes
+ * at a time so the progress bar moves and the tool never has to hold a long
+ * video at once. Afterwards, any stretch where the audio clearly has speech
+ * but no word came back is decoded again on its own, so a sentence the
+ * engine skipped does not become a hole in the captions.
  */
 (function (global) {
   'use strict';
@@ -50,7 +52,14 @@
   var LANGUAGES = ['bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de', 'el', 'hu', 'it',
                    'lv', 'lt', 'mt', 'pl', 'pt', 'ro', 'sk', 'sl', 'es', 'sv', 'ru', 'uk'];
 
-  var PLAN = { minLen: 15, maxLen: 45, groupSeconds: 180, minSpeechHops: 5 };
+  /*
+   * Pieces of 8-25 s. Longer pieces decode a little faster, but on Windows
+   * the engine was seen, now and then, to return nothing for a whole sentence
+   * in the middle of a 45 s piece. 25 s is about the length the model was
+   * trained on, and the rescue pass below catches anything that still slips.
+   */
+  var PLAN = { minLen: 8, maxLen: 25, groupSeconds: 180, minSpeechHops: 5,
+               minMissed: 0.5, rescuePad: 0.3, maxRescue: 60 };
 
   function supports(language) {
     return !language || language === 'auto' || LANGUAGES.indexOf(language) >= 0;
@@ -306,10 +315,45 @@
   }
 
   /**
+   * Stretches of clear speech - at least minMissed seconds of it, short dips
+   * bridged - that no word overlaps. Each comes back padded a little either
+   * side, ready to decode again. A stretch longer than maxRescue is left
+   * alone: that long without a single word is music, not a skipped sentence.
+   */
+  function missedSpeech(words, speech, duration, settings) {
+    var o = {}, k;
+    for (k in PLAN) { if (PLAN.hasOwnProperty(k)) { o[k] = PLAN[k]; } }
+    if (settings) { for (k in settings) { if (settings.hasOwnProperty(k)) { o[k] = settings[k]; } } }
+    if (!speech || !speech.db || !speech.db.length) { return []; }
+
+    var db = speech.db, hop = speech.hop, thr = speech.threshold, n = db.length;
+    var bridge = Math.round(0.3 / hop), runs = [], start = -1, last = -1, h;
+    for (h = 0; h <= n; h++) {
+      var loud = h < n && db[h] >= thr;
+      if (loud) { if (start < 0) { start = h; } last = h; }
+      else if (start >= 0 && (h === n || h - last > bridge)) {
+        runs.push([start * hop, (last + 1) * hop]);
+        start = -1;
+      }
+    }
+    return runs.filter(function (r) {
+      var len = r[1] - r[0];
+      if (len < o.minMissed || len > o.maxRescue) { return false; }
+      for (var i = 0; i < words.length; i++) {
+        if (words[i].end > r[0] && words[i].start < r[1]) { return false; }
+      }
+      return true;
+    }).map(function (r) {
+      return { start: Math.max(0, r[0] - o.rescuePad), end: Math.min(duration, r[1] + o.rescuePad),
+               speechStart: r[0], speechEnd: r[1] };
+    });
+  }
+
+  /**
    * opts = { binary, modelDir, samples (Float32Array), rate, speech,
-   *          threads, isCancelled }
+   *          threads, isCancelled, plan }
    * onProgress(fraction, message)
-   * resolves { words, language, pieces }
+   * resolves { words, language, pieces, rescued, rescuedWords }
    */
   function transcribe(opts, onProgress) {
     var Env = global.Env;
@@ -317,8 +361,8 @@
     var node = Env.node();
     var rate = opts.rate || 16000;
     var duration = opts.samples.length / rate;
+    var groupSeconds = (opts.plan && opts.plan.groupSeconds) || PLAN.groupSeconds;
     var spans = plan(duration, opts.speech, opts.plan);
-    var batches = group(spans, (opts.plan && opts.plan.groupSeconds) || PLAN.groupSeconds);
     var total = 0;
     spans.forEach(function (s) { total += s.end - s.start; });
 
@@ -337,51 +381,77 @@
       '--decoding-method=greedy_search',
       '--num-threads=' + String(opts.threads || threadCount())
     ];
+    var runs = 0;
 
-    var words = [], done = 0, chain = Promise.resolve();
-    if (onProgress) { onProgress(0, 'Transcribing  0%'); }
-
-    batches.forEach(function (batch, bi) {
-      chain = chain.then(function () {
-        if (opts.isCancelled && opts.isCancelled()) { throw new Error('Cancelled.'); }
-        // Relative names, run from the folder holding them: always ASCII.
-        var names = batch.map(function (s, i) {
-          var name = 'p' + bi + '_' + i + '.wav';
-          var a = Math.floor(s.start * rate), b = Math.min(opts.samples.length, Math.ceil(s.end * rate));
-          global.TimelineAudio.writeWav(node.path.join(dir, name), opts.samples.subarray(a, b), rate);
-          return name;
-        });
-        var lines = [];
-        return Env.run(binary, modelArgs.concat(names), {
-          cwd: dir,
-          // A batch prints nothing until it is done; give a slow CPU room.
-          stallSeconds: 1200,
-          onLine: function (line, stream) { if (stream === 'stdout') { lines.push(line); } }
-        }).then(function () {
-          names.forEach(function (n) { Env.remove(node.path.join(dir, n)); });
-          var results = parseOutput(lines);
-          if (results.length !== batch.length) {
-            throw new Error('The speech engine answered for ' + results.length + ' of ' +
-                            batch.length + ' pieces. See Details for its output.');
-          }
-          results.forEach(function (r, i) {
-            words = words.concat(global.Align.words(r, batch[i].start));
-            done += batch[i].end - batch[i].start;
+    /** Decodes spans, a few minutes per run; onPiece(span, words) for each. */
+    function decode(list, onPiece) {
+      var chain = Promise.resolve();
+      group(list, groupSeconds).forEach(function (batch) {
+        chain = chain.then(function () {
+          if (opts.isCancelled && opts.isCancelled()) { throw new Error('Cancelled.'); }
+          var run = runs++;
+          // Relative names, run from the folder holding them: always ASCII.
+          var names = batch.map(function (s, i) {
+            var name = 'p' + run + '_' + i + '.wav';
+            var a = Math.floor(s.start * rate), b = Math.min(opts.samples.length, Math.ceil(s.end * rate));
+            global.TimelineAudio.writeWav(node.path.join(dir, name), opts.samples.subarray(a, b), rate);
+            return name;
           });
-          if (onProgress) {
-            var f = total ? done / total : 1;
-            onProgress(f, 'Transcribing  ' + Math.round(f * 100) + '%');
-          }
-        }, function (err) {
-          names.forEach(function (n) { Env.remove(node.path.join(dir, n)); });
-          throw err;
+          var lines = [];
+          return Env.run(binary, modelArgs.concat(names), {
+            cwd: dir,
+            // A batch prints nothing until it is done; give a slow CPU room.
+            stallSeconds: 1200,
+            onLine: function (line, stream) { if (stream === 'stdout') { lines.push(line); } }
+          }).then(function () {
+            names.forEach(function (n) { Env.remove(node.path.join(dir, n)); });
+            var results = parseOutput(lines);
+            if (results.length !== batch.length) {
+              throw new Error('The speech engine answered for ' + results.length + ' of ' +
+                              batch.length + ' pieces. See Details for its output.');
+            }
+            results.forEach(function (r, i) { onPiece(batch[i], global.Align.words(r, batch[i].start)); });
+          }, function (err) {
+            names.forEach(function (n) { Env.remove(node.path.join(dir, n)); });
+            throw err;
+          });
         });
       });
-    });
+      return chain;
+    }
 
-    return chain.then(function () {
+    var words = [], done = 0, rescued = [], rescuedWords = 0;
+    if (onProgress) { onProgress(0, 'Transcribing  0%'); }
+
+    return decode(spans, function (span, ws) {
+      words = words.concat(ws);
+      done += span.end - span.start;
+      if (onProgress) {
+        var f = total ? done / total : 1;
+        onProgress(f, 'Transcribing  ' + Math.round(f * 100) + '%');
+      }
+    }).then(function () {
+      rescued = missedSpeech(words, opts.speech, duration, opts.plan);
+      if (!rescued.length) { return null; }
+      if (onProgress) { onProgress(1, 'Rechecking ' + rescued.length + ' stretch(es) with no words'); }
+      return decode(rescued, function (span, ws) {
+        // Keep what lands in the speech that was missed, nothing that would
+        // overlap a word already there.
+        ws.forEach(function (w) {
+          var mid = (w.start + w.end) / 2;
+          if (mid < span.speechStart - 0.15 || mid > span.speechEnd + 0.15) { return; }
+          for (var i = 0; i < words.length; i++) {
+            if (words[i].end > w.start && words[i].start < w.end) { return; }
+          }
+          words.push(w);
+          rescuedWords++;
+        });
+      });
+    }).then(function () {
       try { node.fs.rmdirSync(dir); } catch (e) {}
-      return { words: words, language: '', pieces: spans.length };
+      words.sort(function (a, b) { return a.start - b.start; });
+      return { words: words, language: '', pieces: spans.length,
+               rescued: rescued.length, rescuedWords: rescuedWords };
     }, function (err) {
       try { node.fs.rmdirSync(dir); } catch (e) {}
       throw err;
@@ -392,6 +462,8 @@
     transcribe: transcribe,
     plan: plan,
     group: group,
+    missedSpeech: missedSpeech,
+    PLAN: PLAN,
     parseOutput: parseOutput,
     supports: supports,
     findModel: findModel,

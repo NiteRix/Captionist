@@ -619,6 +619,10 @@
         isCancelled: isCancelled
       }, function (f, msg) { progress(0.25 + f * 0.75, msg); }).then(function (r) {
         logLine('Read the speech in ' + r.pieces + ' piece(s), cut at pauses.');
+        if (r.rescued) {
+          logLine('Re-read ' + r.rescued + ' stretch(es) of speech that came back with no words; ' +
+                  'recovered ' + r.rescuedWords + ' word(s).');
+        }
         return r;
       });
     }).then(function (result) {

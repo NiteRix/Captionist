@@ -97,6 +97,17 @@ jobs:
         run: scripts/fetch-engine.sh windows engine-out
       - name: Transcribe the test clips with it
         run: node scripts/smoke-engine.mjs engine-out engine-out-test
+      - name: Measure it on real speech
+        # 16 speakers, hand-labelled word times (the TIMIT sample from NLTK's
+        # data). Fails if accuracy or caption timing drops below the floor.
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/nltk/nltk_data/gh-pages/packages/corpora/timit.zip -OutFile timit.zip
+          Expand-Archive timit.zip -DestinationPath real-speech -Force
+          node scripts/eval-real-speech.mjs engine-out real-speech/timit --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/eval-real-speech.mjs engine-out real-speech/timit --noisy --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Same, from a folder with a non-ASCII name
         # Advisory: a Windows user folder like "Zoë" must still work. The panel
         # falls back to the 8.3 short path; this shows whether that holds here.

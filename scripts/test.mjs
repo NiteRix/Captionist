@@ -884,17 +884,17 @@ test('a word the model put early, inside a pause, moves through the silence to t
   assert.ok(Math.abs(tail[0].end - 1.5) < 0.011, `end ${tail[0].end}`);
 });
 
-test('the timeline is cut only inside pauses, into pieces of at most 45 s', () => {
+test('the timeline is cut only inside pauses, into pieces no longer than the limit', () => {
   // Two-second phrases with 0.4 s pauses, for five minutes.
   const spans = [];
   for (let t = 0.5; t < 299; t += 2.4) spans.push([t, t + 2]);
   const map = mapOf(spans, 300);
   const pieces = plain(E.Parakeet.plan(300, map));
-  assert.ok(pieces.length >= 7, `${pieces.length} pieces`);
+  assert.ok(pieces.length >= 300 / E.Parakeet.PLAN.maxLen, `${pieces.length} pieces`);
   assert.equal(pieces[0].start, 0);
   assert.equal(pieces[pieces.length - 1].end, 300);
   for (let i = 0; i < pieces.length; i++) {
-    assert.ok(pieces[i].end - pieces[i].start <= 45 + 1e-9);
+    assert.ok(pieces[i].end - pieces[i].start <= E.Parakeet.PLAN.maxLen + 1e-9);
     if (i) assert.equal(pieces[i].start, pieces[i - 1].end, 'no gaps, no overlaps');
     if (i) {
       const cut = pieces[i].start;
@@ -1040,7 +1040,8 @@ for (const f of files) {
   const b = fs.readFileSync(f);                       // relative: run from the pieces' folder
   const rate = b.readUInt32LE(24), n = (b.length - 44) / 2;
   const tokens = [], ts = [], ds = [];
-  let on = -1, k = 0;
+  let on = -1, k = 0, burst = 0;
+  const drop = process.env.FAKE_DROP && n / rate > 10;   // skip a sentence in every long piece
   for (let i = 0; i <= n; i += 80) {
     const v = i < n ? Math.abs(b.readInt16LE(44 + i * 2)) : 0;
     let loud = false;
@@ -1048,6 +1049,7 @@ for (const f of files) {
     if (loud && on < 0) on = i;
     if (!loud && on >= 0) {
       const s = Math.max(0, on / rate - 0.16), e = i / rate;
+      if (drop && ++burst === 3) { on = -1; continue; }
       tokens.push(' w' + (k++), '.'); ts.push(+s.toFixed(2), +(e - 0.08).toFixed(2)); ds.push(+(e - s - 0.08).toFixed(2), 0.4);
       on = -1;
     }
@@ -1109,6 +1111,48 @@ await testAsync('the built-in engine runs end to end: cut, decode, reassemble, s
   fsMod.rmSync(dir, { recursive: true, force: true });
 });
 
+await testAsync('a sentence the engine skips is re-read on its own and recovered', async () => {
+  const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-test-'));
+  const model = pathMod.join(dir, 'models', E.Parakeet.MODEL_FOLDER);
+  fsMod.mkdirSync(model, { recursive: true });
+  const restore = tinyModel();
+  for (const f of E.Parakeet.MODEL) fsMod.writeFileSync(pathMod.join(model, f.name), TINY[f.name]);
+  const binary = fakeEngine(dir);
+  process.env.FAKE_LOG = pathMod.join(dir, 'calls.log');
+  process.env.FAKE_DROP = '1';
+  const rate = 16000, truth = [], samples = new Float32Array(rate * 80);
+  for (let t = 0.6; t < 78; t += 1.4) {
+    truth.push([t, t + 0.7]);
+    for (let i = Math.round(t * rate); i < Math.round((t + 0.7) * rate); i++) samples[i] = 0.5 * Math.sin(i * 0.11);
+  }
+  try {
+    const speech = E.Speech.map(samples, rate);
+    const res = await E.Parakeet.transcribe({ binary, modelDir: model, samples, rate, speech, threads: 2 });
+    assert.ok(res.rescued >= 3, `${res.rescued} stretches re-read`);
+    assert.equal(res.rescuedWords, res.rescued, 'each skipped sentence comes back');
+    const words = plain(E.Align.snap(res.words, speech));
+    assert.equal(words.length, truth.length, `${words.length} words for ${truth.length} bursts`);
+    words.forEach((w, i) => {
+      assert.ok(Math.abs(w.start - truth[i][0]) < 0.02 && Math.abs(w.end - truth[i][1]) < 0.02, `word ${i} at ${w.start}-${w.end}`);
+      if (i) assert.ok(w.start >= words[i - 1].end, 'in order, no overlaps');
+    });
+  } finally {
+    delete process.env.FAKE_DROP;
+    restore();
+    fsMod.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('only clear speech with no words in it is re-read', () => {
+  const map = mapOf([[1, 2], [3, 3.3], [5, 6], [10, 80]], 90);
+  const words = [{ text: 'a', start: 1.1, end: 1.9 }];
+  const miss = plain(E.Parakeet.missedSpeech(words, map, 90));
+  // [1,2] has a word; [3,3.3] is too short to be a sentence; [10,80] is too long to be one.
+  assert.equal(miss.length, 1);
+  assert.ok(Math.abs(miss[0].speechStart - 5) < 0.011 && Math.abs(miss[0].speechEnd - 6) < 0.011);
+  assert.ok(miss[0].start < 5 && miss[0].end > 6, 'padded either side');
+});
+
 await testAsync('an engine that answers for too few pieces is an error, not missing captions', async () => {
   const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-test-'));
   const bin = pathMod.join(dir, 'engine');
@@ -1117,7 +1161,7 @@ await testAsync('an engine that answers for too few pieces is an error, not miss
   const samples = new Float32Array(16000 * 60).map((_, i) => (Math.floor(i / 8000) % 3 ? 0.5 * Math.sin(i * 0.1) : 0));
   await assert.rejects(E.Parakeet.transcribe({
     binary: bin, modelDir: dir, samples, rate: 16000, speech: E.Speech.map(samples, 16000)
-  }), /answered for 1 of 2/);
+  }), /answered for 1 of \d/);
   fsMod.rmSync(dir, { recursive: true, force: true });
 });
 

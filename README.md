@@ -118,7 +118,7 @@ stream honouring in-points, clip speed and overlap. The engine gets one
 continuous take, and every timestamp that comes back is already a timeline
 timestamp.
 
-**Transcription.** The timeline is cut into pieces of 15–45 seconds, always in
+**Transcription.** The timeline is cut into pieces of 8–25 seconds, always in
 the middle of a pause and never through a word, and handed to the engine a few
 minutes at a time so the progress bar moves and memory stays flat however long
 the video is. Each piece's word times are shifted back onto the timeline.
@@ -135,15 +135,30 @@ inside a phrase — the closure before a hard consonant — cannot drag a captio
 late, and "silence" is judged against the few seconds around each word, so a
 noisy shot between quiet ones still has its pauses found.
 
-Measured on synthesised speech with exactly known word times, for caption
-edges next to a pause:
+Measured on real speech — 160 sentences from 16 speakers (the TIMIT sample,
+every word's start and end hand-labelled), joined into one 8-minute timeline
+and run through Captionist's own pipeline. A caption edge is a word with a
+pause before it (starts) or after it (ends):
 
-| | Starts within 1 frame (33 ms) | Ends within 1 frame |
-|---|---|---|
-| Parakeet alone | 27–33% | 13–18% |
-| Pinned, clean audio | **100%** | 82% |
-| Pinned, noisy audio | **100%** | 81% |
-| Pinned, noisy shot inside a quiet timeline | 82% | 82% |
+| | Caption starts within 1 frame | within 2 frames | Caption ends within 1 frame |
+|---|---|---|---|
+| Parakeet alone, clean | 15% | 31% | 32% |
+| **Pinned, clean** | **86%** | **93%** | 58% |
+| Parakeet alone, with fan, hum and hiss 10 dB under the voice | 11% | 23% | 29% |
+| **Pinned, same noise** | **65%** | **75%** | 59% |
+
+Word error rate on the same audio: 5.2% clean, 8.0% with the noise. Ends
+look worse than they are: hand labels put the end of a word like "had" after
+its silent closure and tiny release, up to a fifth of a second past the last
+audible sound, while a caption should go when the sound does — and holds
+0.16 s after it anyway. `scripts/eval-real-speech.mjs` reruns all of this,
+and CI runs it on every build with the real Windows engine.
+
+**Nothing goes missing.** Now and then the engine returns nothing for a whole
+sentence in the middle of a piece — two stretches, 21 words, in the 8-minute
+test above. So after the first pass, any stretch where the audio clearly holds
+speech but no word came back is decoded again on its own. On that test the
+word error rate goes from 6.7% without this pass to 5.2% with it.
 
 Mid-phrase word times are left to the engine.
 

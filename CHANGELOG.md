@@ -29,16 +29,21 @@ too.
 
 **Captions are pinned to the voice.** Every word edge next to a pause - where
 captions appear and disappear - is moved onto the exact 10 ms the voice starts
-or stops. On test speech with exactly known word times, caption starts within
-one frame of the real onset went from about 30% to 100%, and caption ends from
-about 15% to 80%. Edges are only ever moved across real silence, judged against
+or stops. Measured on real speech (160 sentences, 16 speakers, hand-labelled
+word times): caption starts within one frame of the real onset went from 15%
+to 86%, and with fan, hum and hiss under the voice from 11% to 65%. Edges are only ever moved across real silence, judged against
 the few seconds around each word, so a gap inside a phrase cannot pull a
 caption late and a noisy shot between quiet ones still has its pauses found.
 On by default: Accuracy > Pin captions to the voice.
 
-**Long videos.** The timeline is cut into 15-45 second pieces, always in the
-middle of a pause, and decoded a few minutes at a time, so memory stays flat
-and the progress bar moves.
+**No missing sentences.** The engine now and then returns nothing for a
+whole sentence in the middle of a piece - caught by the Windows release check,
+then seen on real speech too (21 words in an 8-minute test). Any stretch with
+clear speech but no words is now decoded again on its own; on that test the
+word error rate drops from 6.7% to 5.2%. Pieces are also shorter, 8-25 s.
+
+**Long videos.** Pieces are cut in the middle of pauses and decoded a few
+minutes at a time, so memory stays flat and the progress bar moves.
 
 **macOS** gets the speech engine bundled too; only ffmpeg still comes from
 Homebrew.
@@ -50,8 +55,10 @@ Also fixed: the speech meter returned no levels at sample rates where 10 ms is
 an odd number of samples (the panel always uses 16 kHz, so it never hit this).
 
 How it was checked: the real engine is run on test clips through the panel's
-own code on Windows and macOS, and the built setup is installed silently on a
-Windows runner, its downloaded model hash-checked, and used to transcribe.
+own code on Windows and macOS; on Windows it is also measured on the real
+speech above and fails the build below a floor; and the built setup is
+installed silently on a Windows runner, its downloaded model hash-checked, and
+used to transcribe.
 
 ## 0.2.1
 
