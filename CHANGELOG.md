@@ -2,16 +2,30 @@
 
 ## 0.3.0
 
-A new speech engine, built in, and captions that start where the words start.
+A new speech engine, a small setup that fetches it, and captions that start
+where the words start.
 
-**Parakeet replaces Whisper as the engine, and it ships in the installer.**
-NVIDIA's Parakeet TDT 0.6B v3, run through sherpa-onnx. There is no model to
-choose and nothing to download: install, restart Premiere, press Transcribe.
-Whisper writes text first and works out the timing afterwards, which is why
-Large v3 Turbo's captions drift; Parakeet decides when each word happens as
-part of hearing it. It also punctuates and capitalises, and does not make up
-sentences over silence. It covers English and 24 other European languages and
-detects which by itself.
+**Parakeet replaces Whisper, and Whisper is gone.** NVIDIA's Parakeet TDT
+0.6B v3, run through sherpa-onnx. Whisper writes text first and works out the
+timing afterwards, which is why Large v3 Turbo's captions drift; Parakeet
+decides when each word happens as part of hearing it. It also punctuates and
+capitalises, and does not make up sentences over silence. It covers English
+and 24 other European languages and detects which by itself. There is no
+model to choose any more: the Models tab, the model picker, the language list
+and Translate to English are removed.
+
+Why this model: the newest leaders on the Open ASR leaderboard (Nemotron 3.5
+Transcribe, Qwen3-ASR) need a GPU server or a separate aligner for word
+timing. Parakeet is the most accurate model that runs on an ordinary CPU in
+Premiere and times words itself.
+
+**The setup is small and downloads the model while installing.** About 640
+MB, once, from a copy published with Captionist's releases (falling back to
+the sherpa-onnx project's), with every file checked against a pinned SHA-256.
+Updating or reinstalling does not fetch it again. If the setup cannot reach
+the internet it still installs, and the panel offers **Download the speech
+model** - resumable, checked the same way. The portable zip uses that button
+too.
 
 **Captions are pinned to the voice.** Every word edge next to a pause - where
 captions appear and disappear - is moved onto the exact 10 ms the voice starts
@@ -20,31 +34,24 @@ one frame of the real onset went from about 30% to 100%, and caption ends from
 about 15% to 80%. Edges are only ever moved across real silence, judged against
 the few seconds around each word, so a gap inside a phrase cannot pull a
 caption late and a noisy shot between quiet ones still has its pauses found.
-It is on by default (Accuracy › Pin captions to the voice) and applies to
-Whisper models too.
-
-**Whisper is now optional.** It is only needed for languages Parakeet does
-not cover - Arabic, Hindi, Japanese, Korean, Chinese, Turkish and others - or
-for translating to English. Download a model from the new **More languages**
-tab and Captionist switches to it automatically when you pick such a
-language. Anyone who had a Whisper model selected is moved to Parakeet once;
-the model stays in the list.
+On by default: Accuracy > Pin captions to the voice.
 
 **Long videos.** The timeline is cut into 15-45 second pieces, always in the
 middle of a pause, and decoded a few minutes at a time, so memory stays flat
 and the progress bar moves.
 
-**macOS** now gets the speech engine bundled too; only ffmpeg still comes from
+**macOS** gets the speech engine bundled too; only ffmpeg still comes from
 Homebrew.
 
-Also fixed: the speech meter returned no levels at sample rates where 10 ms is
-an odd number of samples. The panel always uses 16 kHz so it never hit this,
-but the engine's own test clips did.
+**Vocabulary** now only rewrites (`wrong -> right`); plain terms were hints
+for Whisper and do nothing for Parakeet.
 
-The installer is about 600 MB, because the model is in it. Every bundled file
-is checked against a pinned SHA-256 at build time, and the real engine is run
-on test clips through the panel's own code on Windows and macOS before
-anything is packaged.
+Also fixed: the speech meter returned no levels at sample rates where 10 ms is
+an odd number of samples (the panel always uses 16 kHz, so it never hit this).
+
+How it was checked: the real engine is run on test clips through the panel's
+own code on Windows and macOS, and the built setup is installed silently on a
+Windows runner, its downloaded model hash-checked, and used to transcribe.
 
 ## 0.2.1
 

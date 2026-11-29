@@ -40,9 +40,9 @@ const stub = ({ sequence, tmp }) => {
   // The engine and model that ship in the installer, so the picker shows them.
   const EXT = '/Users/you/Library/Application Support/Adobe/CEP/extensions/com.niterix.captionist';
   files[EXT + '/bin/sherpa-onnx-offline'] = new Uint8Array(1);
-  for (const f of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) {
-    files[EXT + '/models/parakeet-tdt-0.6b-v3/' + f] = new Uint8Array(1);
-  }
+  // Only their sizes are ever read, and the panel checks those exactly.
+  const sizes = { 'encoder.int8.onnx': 652282294, 'decoder.int8.onnx': 11845274, 'joiner.int8.onnx': 6355277, 'tokens.txt': 93939 };
+  for (const [f, n] of Object.entries(sizes)) files[EXT + '/models/parakeet-tdt-0.6b-v3/' + f] = { length: n };
   const fs = {
     existsSync: (p) => p in files || p === tmp,
     statSync: (p) => {
@@ -246,28 +246,25 @@ await page.locator('#accuracy-card').screenshot({ path: path.join(OUT, '5-accura
 console.log('5-accuracy.png');
 await page.evaluate(() => { document.getElementById('accuracy-card').open = false; window.scrollTo(0, 0); });
 
-// 6 - the optional Whisper models, for languages the built-in engine does not cover.
+// 6 - a copy whose model has not been downloaded yet (installed offline, or
+// from the portable zip): the panel's own state for that, then the download
+// under way, driven through the panel's real getModel path.
 await page.evaluate(() => {
-  document.querySelector('.tab[data-tab="models"]').click();
-  // No models are on the harness's in-memory disk, so paint the catalogue the way it will look.
-  const host = document.getElementById('model-list');
-  host.innerHTML = '';
-  window.Models.CATALOG.forEach((m, i) => {
-    const have = false;
-    const row = document.createElement('div');
-    row.className = 'model' + (have ? ' is-ready' : '');
-    row.innerHTML =
-      '<div class="model-main"><div class="model-name">' + m.label +
-      (m.recommended ? '<span class="pill">recommended</span>' : '') + '</div>' +
-      '<div class="model-meta">' + (have ? 'installed' : '~' + (m.approxMB >= 1000 ? (m.approxMB / 1024).toFixed(1) + ' GB' : m.approxMB + ' MB')) +
-      ' · ' + m.speed + ' · ' + m.quality + (m.multilingual ? '' : ' · English only') + '</div></div>' +
-      '<div class="model-action"><button class="btn-tiny' + (have ? ' is-danger' : '') + '">' +
-      (have ? 'Remove' : 'Download') + '</button></div>';
-    host.appendChild(row);
-  });
-  document.getElementById('disk-usage').textContent =
-    'Models on disk: 0 B  ·  C:\\Users\\you\\AppData\\Roaming\\Captionist\\models';
+  for (const k of Object.keys(window.__harnessFiles)) if (/encoder\.int8\.onnx$/.test(k)) delete window.__harnessFiles[k];
+  document.getElementById('refresh').click();
 });
-await shot('6-models.png');
+await page.waitForTimeout(300);
+await page.evaluate(() => {
+  // The harness has no network: hold the download at 41% so it can be photographed.
+  window.Parakeet.downloadModel = (root, onProgress) => {
+    onProgress(0.41, 0.41 * window.Parakeet.MODEL_BYTES, window.Parakeet.MODEL_BYTES);
+    return new Promise(() => {});
+  };
+});
+await page.locator('.engine').screenshot({ path: path.join(OUT, '6-model-missing.png') });
+console.log('6-model-missing.png');
+await page.click('#get-model');
+await page.waitForTimeout(200);
+await shot('7-model-download.png');
 
 await browser.close();

@@ -1,11 +1,11 @@
 /*
- * Takes the background out of the timeline audio before Whisper hears it.
+ * Takes the background out of the timeline audio before the engine hears it.
  *
  * Two stages, both aimed at keeping the voice and losing everything else:
  *
  *   1. Speech band. Rumble, handling noise and mains hum live below 80 Hz,
  *      where there is no speech at all, so a steep high-pass removes them for
- *      free. A gentle low-pass at 7.6 kHz keeps every consonant Whisper's
+ *      free. A gentle low-pass at 7.6 kHz keeps every consonant the engine's
  *      16 kHz input can carry and drops the hiss above.
  *
  *   2. Noise profile. The quietest stretches of the timeline are the room on
@@ -16,7 +16,7 @@
  *      turned down by up to `reductionDb`.
  *
  * The turning-down is capped rather than total on purpose. Removing noise
- * completely is what produces the warbling "underwater" sound, and Whisper
+ * completely is what produces the warbling "underwater" sound, and a speech model
  * copes with a little steady noise far better than with that.
  *
  * Steady noise is what this removes. Music, crosstalk or a dog barking are

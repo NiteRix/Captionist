@@ -25,6 +25,27 @@
     tokens: 'tokens.txt'
   };
 
+  /*
+   * The model is fetched at install time rather than shipped inside the
+   * installer, so every file is pinned by size and SHA-256. The same values
+   * are in installer/windows/captionist-setup.iss and scripts/fetch-engine.sh;
+   * the tests fail if they ever disagree.
+   */
+  var MODEL = [
+    { name: 'encoder.int8.onnx', size: 652282294, sha256: '1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479' },
+    { name: 'decoder.int8.onnx', size: 11845274, sha256: '0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5' },
+    { name: 'joiner.int8.onnx', size: 6355277, sha256: 'cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98' },
+    { name: 'tokens.txt', size: 93939, sha256: 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d' }
+  ];
+  var MODEL_BYTES = 670576784;
+
+  // Tried in order. The first is a copy published with Captionist's own
+  // releases; the second is the sherpa-onnx project's.
+  var SOURCES = [
+    'https://github.com/NiteRix/Captionist/releases/download/model-parakeet-tdt-0.6b-v3/',
+    'https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/'
+  ];
+
   // The 25 languages Parakeet v3 was trained on. It detects which by itself.
   var LANGUAGES = ['bg', 'hr', 'cs', 'da', 'nl', 'en', 'et', 'fi', 'fr', 'de', 'el', 'hu', 'it',
                    'lv', 'lt', 'mt', 'pl', 'pt', 'ro', 'sk', 'sl', 'es', 'sv', 'ru', 'uk'];
@@ -40,14 +61,154 @@
     return path.join(extensionRoot, 'models', MODEL_FOLDER);
   }
 
-  /** The model folder if every file is there, otherwise null. */
+  /**
+   * The model folder if every file is there at its full size, otherwise
+   * null. Size rather than hash: hashing 650 MB every time the panel opens
+   * would cost seconds, and every way a file gets here checks the hash.
+   */
   function findModel(extensionRoot) {
     if (!extensionRoot) { return null; }
     var Env = global.Env, path = Env.node().path, dir = modelDir(extensionRoot);
-    for (var k in FILES) {
-      if (FILES.hasOwnProperty(k) && Env.fileSize(path.join(dir, FILES[k])) <= 0) { return null; }
+    for (var i = 0; i < MODEL.length; i++) {
+      if (Env.fileSize(path.join(dir, MODEL[i].name)) !== MODEL[i].size) { return null; }
     }
     return dir;
+  }
+
+  /* ------------------------------------------------------------ download */
+
+  var activeRequests = [];
+
+  function abortDownloads() {
+    activeRequests.forEach(function (r) { try { r.destroy(new Error('Cancelled.')); } catch (e) {} });
+    activeRequests = [];
+  }
+
+  /**
+   * One file into dest, resuming a partial .part, checked against its hash.
+   * onBytes(n) is called with every chunk that arrives.
+   */
+  function fetchFile(url, dest, file, onBytes) {
+    var Env = global.Env, node = Env.node();
+    var part = dest + '.part';
+
+    return new Promise(function (resolve, reject) {
+      var have = Math.max(0, Env.fileSize(part));
+      if (have > file.size) { Env.remove(part); have = 0; }
+      if (have && onBytes) { onBytes(have); }
+
+      function request(u, redirects) {
+        if (redirects > 8) { reject(new Error('Too many redirects.')); return; }
+        var lib = /^http:/.test(u) ? node.http : node.https;
+        var headers = { 'User-Agent': 'Captionist' };
+        if (have > 0 && have < file.size) { headers.Range = 'bytes=' + have + '-'; }
+
+        var req = lib.get(u, { headers: headers }, function (res) {
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            res.resume();
+            var next = res.headers.location;
+            if (!/^https?:/.test(next)) { next = u.replace(/^(https?:\/\/[^\/]+).*$/, '$1') + next; }
+            request(next, redirects + 1);
+            return;
+          }
+          if (res.statusCode === 416 || (have === file.size && res.statusCode !== 200)) {
+            res.resume(); check(); return;
+          }
+          if (res.statusCode !== 200 && res.statusCode !== 206) {
+            res.resume();
+            reject(new Error('HTTP ' + res.statusCode));
+            return;
+          }
+          if (res.statusCode === 200 && have) {        // the server ignored the range
+            if (onBytes) { onBytes(-have); }
+            have = 0;
+          }
+          var out = node.fs.createWriteStream(part, { flags: have ? 'a' : 'w' });
+          res.on('data', function (chunk) { if (onBytes) { onBytes(chunk.length); } });
+          res.on('error', function (e) { out.close(); reject(e); });
+          out.on('error', reject);
+          res.pipe(out);
+          out.on('finish', function () { out.close(check); });
+        });
+        req.on('error', function (e) { reject(e); });
+        req.setTimeout(60000, function () { req.destroy(new Error('the server stopped responding')); });
+        activeRequests.push(req);
+      }
+
+      function check() {
+        var hash = node.crypto.createHash('sha256');
+        var rs = node.fs.createReadStream(part);
+        rs.on('data', function (d) { hash.update(d); });
+        rs.on('error', reject);
+        rs.on('end', function () {
+          if (hash.digest('hex') !== file.sha256) {
+            Env.remove(part);
+            reject(new Error(file.name + ' did not match its checksum'));
+            return;
+          }
+          try {
+            Env.remove(dest);
+            node.fs.renameSync(part, dest);
+          } catch (e) { reject(e); return; }
+          resolve();
+        });
+      }
+
+      request(url, 0);
+    });
+  }
+
+  /**
+   * Fetches whatever part of the model is missing into the extension's own
+   * models folder. For when the installer could not: no network at install
+   * time, or a copy installed from the portable zip.
+   *
+   * onProgress(fraction, receivedBytes, totalBytes)
+   */
+  function downloadModel(extensionRoot, onProgress, sources) {
+    var Env = global.Env;
+    Env.requireNode();
+    var node = Env.node();
+    var dir = modelDir(extensionRoot);
+    Env.ensureDir(node.path.join(extensionRoot, 'models'));
+    Env.ensureDir(dir);
+    sources = sources || SOURCES;
+
+    var need = MODEL.filter(function (f) {
+      return Env.fileSize(node.path.join(dir, f.name)) !== f.size;
+    });
+    var total = 0, done = 0;
+    MODEL.forEach(function (f) { total += f.size; });
+    MODEL.forEach(function (f) { if (need.indexOf(f) < 0) { done += f.size; } });
+    function bytes(n) {
+      done += n;
+      if (onProgress) { onProgress(Math.max(0, Math.min(1, done / total)), done, total); }
+    }
+
+    var chain = Promise.resolve();
+    need.forEach(function (f) {
+      chain = chain.then(function () {
+        var dest = node.path.join(dir, f.name), errors = [], start = done;
+        var attempt = Promise.reject(null);
+        sources.forEach(function (base) {
+          attempt = attempt.catch(function (err) {
+            if (err) { errors.push(err.message || String(err)); }
+            if (/cancel/i.test(err && err.message)) { throw err; }
+            done = start;                              // a failed source's bytes do not count
+            return fetchFile(base + f.name, dest, f, bytes);
+          });
+        });
+        return attempt.catch(function (err) {
+          if (/cancel/i.test(err && err.message)) { throw err; }
+          errors.push(err.message || String(err));
+          throw new Error('Could not download ' + f.name + ' (' + errors.join('; ') + ').');
+        });
+      });
+    });
+    return chain.then(function () {
+      if (!findModel(extensionRoot)) { throw new Error('The speech model is still incomplete after downloading.'); }
+      return dir;
+    });
   }
 
   /**
@@ -138,7 +299,10 @@
   }
 
   function threadCount() {
-    return global.Whisper ? global.Whisper.threadCount() : 4;
+    var n = 4;
+    try { n = global.Env.node().os.cpus().length; } catch (e) {}
+    // Leave a couple of cores for Premiere, which is usually still in use.
+    return Math.max(1, Math.min(16, n - 2));
   }
 
   /**
@@ -160,7 +324,10 @@
 
     var dir = node.path.join(node.os.tmpdir(), 'captionist-parakeet-' + Date.now());
     Env.ensureDir(dir);
-    var model = opts.modelDir;
+    // The tool runs from the pieces' folder, so every path it gets must be
+    // absolute. A bare name (found on PATH) is left for the system to find.
+    var model = node.path.resolve(opts.modelDir);
+    var binary = /[\\\/]/.test(opts.binary) ? node.path.resolve(opts.binary) : opts.binary;
     var modelArgs = [
       '--encoder=' + safePath(node.path.join(model, FILES.encoder)),
       '--decoder=' + safePath(node.path.join(model, FILES.decoder)),
@@ -185,7 +352,7 @@
           return name;
         });
         var lines = [];
-        return Env.run(opts.binary, modelArgs.concat(names), {
+        return Env.run(binary, modelArgs.concat(names), {
           cwd: dir,
           // A batch prints nothing until it is done; give a slow CPU room.
           stallSeconds: 1200,
@@ -231,6 +398,11 @@
     modelDir: modelDir,
     LANGUAGES: LANGUAGES,
     FILES: FILES,
+    MODEL: MODEL,
+    MODEL_BYTES: MODEL_BYTES,
+    SOURCES: SOURCES,
+    downloadModel: downloadModel,
+    abortDownloads: abortDownloads,
     MODEL_FOLDER: MODEL_FOLDER
   };
 }(window));

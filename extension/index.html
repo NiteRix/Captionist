@@ -21,58 +21,23 @@
   <span id="sequence-name" class="seq-name">Checking&hellip;</span>
 </div>
 
-<nav class="tabs" role="tablist">
-  <button class="tab is-active" data-tab="transcribe" role="tab">Transcribe</button>
-  <button class="tab" data-tab="models" role="tab">More languages</button>
-</nav>
 
 <main>
   <!-- ------------------------------------------------------- transcribe -->
   <section id="tab-transcribe" class="tabpanel">
-    <div class="field">
-      <label for="model">Speech engine</label>
-      <select id="model"></select>
-      <p id="model-hint" class="hint"></p>
+    <div class="field engine">
+      <label>Speech engine</label>
+      <div class="engine-name">Parakeet TDT 0.6B v3 <span class="engine-tag">built in</span></div>
+      <p id="engine-hint" class="hint"></p>
+      <button id="get-model" class="btn btn-quiet btn-small hidden">Download the speech model</button>
     </div>
 
-    <div class="field two-up">
-      <div>
-        <label for="language">Language</label>
-        <select id="language">
-          <option value="auto">Detect</option>
-          <option value="en">English</option>
-          <option value="es">Spanish</option>
-          <option value="fr">French</option>
-          <option value="de">German</option>
-          <option value="pt">Portuguese</option>
-          <option value="it">Italian</option>
-          <option value="nl">Dutch</option>
-          <option value="ar">Arabic</option>
-          <option value="hi">Hindi</option>
-          <option value="ja">Japanese</option>
-          <option value="ko">Korean</option>
-          <option value="zh">Chinese</option>
-          <option value="ru">Russian</option>
-          <option value="uk">Ukrainian</option>
-          <option value="sv">Swedish</option>
-          <option value="da">Danish</option>
-          <option value="fi">Finnish</option>
-          <option value="cs">Czech</option>
-          <option value="ro">Romanian</option>
-          <option value="el">Greek</option>
-          <option value="hu">Hungarian</option>
-          <option value="bg">Bulgarian</option>
-          <option value="tr">Turkish</option>
-          <option value="pl">Polish</option>
-        </select>
-      </div>
-      <div>
-        <label for="style">Caption style</label>
-        <select id="style">
-          <option value="short">Short form</option>
-          <option value="long" selected>Long form</option>
-        </select>
-      </div>
+    <div class="field">
+      <label for="style">Caption style</label>
+      <select id="style">
+        <option value="short">Short form</option>
+        <option value="long" selected>Long form</option>
+      </select>
     </div>
 
     <button id="transcribe" class="btn btn-primary">Transcribe sequence</button>
@@ -151,7 +116,6 @@
         <label class="check"><input type="checkbox" id="splitOnPunctuation" checked><span>Prefer breaking at punctuation</span></label>
         <label class="check"><input type="checkbox" id="avoidWidows" checked><span>Avoid stranding single words</span></label>
         <label class="check"><input type="checkbox" id="skipMutedTracks" checked><span>Ignore muted audio tracks</span></label>
-        <label class="check"><input type="checkbox" id="translate"><span>Translate to English</span></label>
       </div>
       <button id="reset-settings" class="btn btn-quiet btn-small">Reset to preset</button>
     </details>
@@ -162,11 +126,10 @@
       <div class="field">
         <label for="prompt">Vocabulary</label>
         <textarea id="prompt" rows="5" spellcheck="false"
-                  placeholder="NiteRix&#10;Premiere Pro&#10;nite rix -&gt; NiteRix&#10;you tube -&gt; YouTube"></textarea>
-        <p class="hint">One per line. A line with <code>wrong -&gt; right</code>
-          rewrites it after transcribing, wherever it appears; either side can be
-          several words. With a Whisper model, plain terms are also shown to it
-          before it starts, so it leans toward that spelling.</p>
+                  placeholder="nite rix -&gt; NiteRix&#10;you tube -&gt; YouTube&#10;premier pro -&gt; Premiere Pro"></textarea>
+        <p class="hint">One per line: <code>wrong -&gt; right</code> rewrites it
+          after transcribing, wherever it appears. Either side can be several
+          words.</p>
       </div>
 
       <div class="field">
@@ -189,8 +152,7 @@
       <div class="field">
         <label class="check"><input type="checkbox" id="dropHallucinations" checked><span>Drop captions with no speech under them</span></label>
         <p class="hint">A speech model can hear words in noise that is not
-          speech — and Whisper in particular invents stock phrases over silence.
-          Captionist measures the audio itself and throws those away, listing
+          speech. Captionist measures the audio itself and throws those away, listing
           every one in the log.</p>
       </div>
 
@@ -242,24 +204,6 @@
     </details>
   </section>
 
-  <!-- ----------------------------------------------------------- models -->
-  <section id="tab-models" class="tabpanel hidden">
-    <p class="hint">
-      <b>You do not need anything here.</b> Captionist's built-in engine,
-      Parakeet v3, handles English and 24 other European languages with no
-      download. Whisper models are only for languages it does not cover —
-      Arabic, Hindi, Japanese, Korean, Chinese, Turkish and so on — and for
-      translating to English. Captionist switches to one automatically when it
-      is needed.
-    </p>
-    <div id="model-list" class="model-list"></div>
-    <p id="disk-usage" class="hint"></p>
-    <div class="field">
-      <label for="customModel">Or use a model file you already have</label>
-      <input type="text" id="customModel" placeholder="C:\path\to\ggml-model.bin">
-    </div>
-  </section>
-
   <section class="card">
     <details id="log-card">
       <summary>Details</summary>
@@ -273,11 +217,9 @@
 <script src="js/common/cep.js"></script>
 <script src="js/common/host.js"></script>
 <script src="js/env.js"></script>
-<script src="js/models.js"></script>
 <script src="js/denoise.js"></script>
 <script src="js/speech.js"></script>
 <script src="js/timeline-audio.js"></script>
-<script src="js/whisper.js"></script>
 <script src="js/align.js"></script>
 <script src="js/parakeet.js"></script>
 <script src="js/guard.js"></script>

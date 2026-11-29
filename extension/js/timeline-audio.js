@@ -1,8 +1,8 @@
 /*
  * Renders the sequence's audio to a single 16 kHz mono WAV.
  *
- * Whisper wants one contiguous stream, and giving it the whole timeline rather
- * than clip-by-clip matters twice over: the model keeps context across cuts,
+ * The engine gets one contiguous stream, and giving it the whole timeline rather
+ * than clip-by-clip means the pauses between clips are real pauses,
  * and every timestamp it returns is already a timeline timestamp, so nothing
  * downstream has to map anything back.
  *
@@ -13,7 +13,7 @@
 (function (global) {
   'use strict';
 
-  var RATE = 16000;                       // what whisper.cpp expects
+  var RATE = 16000;                       // what the speech engine expects
   var MAX_SECONDS = 4 * 3600;             // ~920 MB of float; refuse beyond this
 
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }

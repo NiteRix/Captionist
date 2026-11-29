@@ -71,30 +71,6 @@ jobs:
           name: ffmpeg-win64
           path: ffmpeg-out/
 
-  whisper:
-    name: whisper-cli (win64)
-    runs-on: windows-latest
-    needs: check
-    steps:
-      - uses: actions/checkout@v4
-      - name: Cache the built binary
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: whisper-out
-          key: whisper-win64-${{ hashFiles('scripts/build-whisper.ps1') }}
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: scripts/build-whisper.ps1 -Output whisper-out/whisper-cli.exe
-      - name: Report size
-        shell: pwsh
-        run: Get-ChildItem whisper-out | ForEach-Object { "{0,8:N2} MB  {1}" -f ($_.Length/1MB), $_.Name }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: whisper-win64
-          path: whisper-out/
-
   # The built-in speech engine: sherpa-onnx plus NVIDIA's Parakeet TDT 0.6B v3.
   # Fetched at pinned checksums, then run for real through the panel's own
   # engine code on the platform it ships to, before anything is packaged.
@@ -129,8 +105,71 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: engine-win64
-          path: engine-out/
+          path: engine-out/bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parakeet-model
+          path: engine-out/models/
           compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-test-clips
+          path: engine-out-test/
+
+  # The installer downloads the model while installing instead of carrying
+  # it, so the files have to be somewhere stable: a release of this repo
+  # holding exactly the pinned files. Published once; later runs find it.
+  model-host:
+    name: Publish model files
+    runs-on: ubuntu-latest
+    needs: engine-windows
+    if: github.event_name != 'pull_request'
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: model-parakeet-tdt-0.6b-v3
+    steps:
+      - name: Already published?
+        id: have
+        run: |
+          names="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)"
+          echo "$names"
+          missing=0
+          for f in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            echo "$names" | grep -qx "$f" || missing=1
+          done
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+      - if: steps.have.outputs.missing == '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: parakeet-model
+          path: model
+      - name: Publish
+        if: steps.have.outputs.missing == '1'
+        run: |
+          cd model/parakeet-tdt-0.6b-v3
+          sha256sum *.onnx tokens.txt
+          cat > notes.md <<'NOTES'
+          Model files the Captionist installer downloads while installing. Not an app release: get Captionist from the latest `v*` release.
+
+          NVIDIA Parakeet TDT 0.6B v3, licensed CC-BY-4.0 (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), as the int8 ONNX export by the sherpa-onnx project (https://github.com/k2-fsa/sherpa-onnx). Byte-identical to sherpa-onnx's `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` package; checksums are pinned in the installer.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Speech model files (used by the installer)" --notes-file notes.md
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt LICENSE.txt
+      - name: Both download sources answer
+        # Advisory: the installer falls back to the second if the first fails.
+        continue-on-error: true
+        run: |
+          for base in "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
+                      "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/"; do
+            for f in tokens.txt joiner.int8.onnx; do
+              code="$(curl -sL -o /dev/null -w '%{http_code}' "$base$f")"
+              echo "$code  $base$f"
+            done
+          done
 
   engine-mac:
     name: Speech engine (macOS)
@@ -165,7 +204,7 @@ jobs:
   zip:
     name: Portable zip
     runs-on: ubuntu-latest
-    needs: [ffmpeg, whisper, engine-windows, engine-mac]
+    needs: [ffmpeg, engine-windows, engine-mac]
     steps:
       - uses: actions/checkout@v4
       # Artifact downloads occasionally die on a connection reset before the
@@ -183,27 +222,16 @@ jobs:
           name: ffmpeg-win64
           path: extension/bin
       - uses: actions/download-artifact@v4
-        id: dl-whisper
-        continue-on-error: true
-        with:
-          name: whisper-win64
-          path: extension/bin
-      - if: steps.dl-whisper.outcome == 'failure'
-        uses: actions/download-artifact@v4
-        with:
-          name: whisper-win64
-          path: extension/bin
-      - uses: actions/download-artifact@v4
         id: dl-engine
         continue-on-error: true
         with:
           name: engine-win64
-          path: extension
+          path: extension/bin
       - if: steps.dl-engine.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
           name: engine-win64
-          path: extension
+          path: extension/bin
       - uses: actions/download-artifact@v4
         id: dl-engine-mac
         continue-on-error: true
@@ -220,9 +248,9 @@ jobs:
           VERSION="$(grep -oP 'ExtensionBundleVersion="\K[^"]+' extension/CSXS/manifest.xml)"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           chmod +x extension/bin/* 2>/dev/null || true
-          for f in bin/sherpa-onnx-offline.exe bin/sherpa-onnx-offline \
-                   models/parakeet-tdt-0.6b-v3/encoder.int8.onnx models/parakeet-tdt-0.6b-v3/tokens.txt; do
-            [ -s "extension/$f" ] || { echo "$f missing - the zip would ship without the engine"; exit 1; }
+          # The model is not in the zip: the panel downloads it on first use.
+          for f in bin/ffmpeg.exe bin/sherpa-onnx-offline.exe bin/sherpa-onnx-offline; do
+            [ -s "extension/$f" ] || { echo "$f missing - the zip would ship without it"; exit 1; }
           done
           mkdir -p "stage/Captionist-$VERSION"
           cp -R extension "stage/Captionist-$VERSION/"
@@ -242,7 +270,7 @@ jobs:
   windows-setup:
     name: Windows .exe
     runs-on: windows-latest
-    needs: [ffmpeg, whisper, engine-windows]
+    needs: [ffmpeg, engine-windows, model-host]
     steps:
       - uses: actions/checkout@v4
       # Artifact downloads occasionally die on a connection reset before the
@@ -260,35 +288,20 @@ jobs:
           name: ffmpeg-win64
           path: extension/bin
       - uses: actions/download-artifact@v4
-        id: dl-whisper
-        continue-on-error: true
-        with:
-          name: whisper-win64
-          path: extension/bin
-      - if: steps.dl-whisper.outcome == 'failure'
-        uses: actions/download-artifact@v4
-        with:
-          name: whisper-win64
-          path: extension/bin
-      - uses: actions/download-artifact@v4
         id: dl-engine
         continue-on-error: true
         with:
           name: engine-win64
-          path: extension
+          path: extension/bin
       - if: steps.dl-engine.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
           name: engine-win64
-          path: extension
+          path: extension/bin
       - name: Confirm every tool and the model are in the payload
         shell: pwsh
         run: |
-          $need = @("bin/ffmpeg.exe", "bin/whisper-cli.exe", "bin/sherpa-onnx-offline.exe",
-                    "models/parakeet-tdt-0.6b-v3/encoder.int8.onnx",
-                    "models/parakeet-tdt-0.6b-v3/decoder.int8.onnx",
-                    "models/parakeet-tdt-0.6b-v3/joiner.int8.onnx",
-                    "models/parakeet-tdt-0.6b-v3/tokens.txt")
+          $need = @("bin/ffmpeg.exe", "bin/sherpa-onnx-offline.exe")
           foreach ($f in $need) {
             $p = "extension/$f"
             if (-not (Test-Path $p)) { Write-Error "$f missing - the installer would ship without it"; exit 1 }
@@ -330,6 +343,43 @@ jobs:
           $built = Get-ChildItem dist\*.exe -ErrorAction SilentlyContinue
           if (-not $built) { Write-Error "ISCC reported success but produced no .exe"; exit 1 }
           $built | ForEach-Object { Write-Host "Built $($_.Name) ($([math]::Round($_.Length / 1MB, 1)) MB)" }
+          # The point of downloading the model at install time is a small setup.
+          if ($built[0].Length -gt 60MB) { Write-Error "The setup is $([math]::Round($built[0].Length / 1MB)) MB - the model must not be inside it"; exit 1 }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-test-clips
+          path: engine-test
+      - name: Install it the way a user would, then transcribe with what it installed
+        # Runs the real setup silently: it must download the model from the
+        # model release, check every hash, and leave a working engine behind.
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*.exe)[0].FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log' -Wait -PassThru
+          Write-Host "setup exited with $($p.ExitCode)"
+          $app = Join-Path $env:APPDATA 'Adobe\CEP\extensions\com.niterix.captionist'
+          $model = Join-Path $app 'models\parakeet-tdt-0.6b-v3'
+          $pins = @{
+            'encoder.int8.onnx' = '1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479'
+            'decoder.int8.onnx' = '0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5'
+            'joiner.int8.onnx'  = 'cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98'
+            'tokens.txt'        = 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d'
+          }
+          $bad = $false
+          foreach ($f in $pins.Keys) {
+            $file = Join-Path $model $f
+            if (-not (Test-Path $file)) { Write-Host "MISSING $f"; $bad = $true; continue }
+            $h = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            Write-Host ("{0}  {1}" -f $h, $f)
+            if ($h -ne $pins[$f]) { Write-Host "WRONG HASH $f"; $bad = $true }
+          }
+          if ($bad -or $p.ExitCode -ne 0) { Get-Content install.log | Select-Object -Last 60; exit 1 }
+          Get-Content install.log | Select-String -Pattern 'Download|download|Already' | Select-Object -Last 15
+          node scripts/smoke-engine.mjs $app engine-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: Captionist-windows-setup
@@ -404,21 +454,23 @@ jobs:
 
             ## Notes
 
-            - **The speech engine is built in.** NVIDIA's Parakeet TDT 0.6B v3
-              (CC-BY-4.0) runs through sherpa-onnx, both inside the installer —
-              which is why it is about 600 MB. It covers English and 24 other
-              European languages and needs no download.
-            - **Whisper is optional**, for languages Parakeet does not cover
-              (Arabic, Hindi, Japanese, Korean, Chinese, Turkish…) or for
-              translating to English. Download a model from the panel's
-              *More languages* tab only if you need one.
-            - ffmpeg and whisper.cpp are built in on Windows. macOS still needs
-              `brew install ffmpeg` for reading audio.
+            - **The setup is small and fetches the speech model itself** —
+              NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0), about 640 MB, once,
+              checked against pinned SHA-256 hashes. Reinstalling or updating
+              does not download it again. If the setup is offline, the panel
+              offers the same download the first time you open it.
+            - Parakeet covers English and 24 other European languages and
+              detects which by itself.
+            - ffmpeg and sherpa-onnx are built in on Windows. macOS still needs
+              `brew install ffmpeg` for reading audio; the portable zip fetches
+              the model from the panel.
             - Windows will warn that the installer is unsigned, and antivirus
               may scan the bundled tools the first time they run. Both are
               expected.
-            - Transcription happens entirely offline. The only network request
-              Captionist ever makes is fetching a Whisper model you asked for.
+            - Transcription happens entirely offline. The only download is the
+              speech model, once.
+            - `model-parakeet-tdt-0.6b-v3` on the releases page is not an app
+              release: it holds the model files the setup downloads.
 
             Verify a download against `SHA256SUMS.txt` if you want to.
           NOTES

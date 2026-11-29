@@ -2,7 +2,7 @@
  * Node-side plumbing: locating the bundled tools and running them.
  *
  * Descended from Silencer's extension/js/env.js, deliberately generalised:
- * Captionist drives two binaries (ffmpeg and whisper-cli) rather than one, so
+ * Captionist drives two binaries (ffmpeg and sherpa-onnx) rather than one, so
  * discovery and spawning are generic here. sync-common.sh does not track this
  * file - the divergence is intentional.
  */
@@ -13,7 +13,7 @@
   if (typeof require === 'function') { nodeRequire = require; }
   else if (global.cep_node && typeof global.cep_node.require === 'function') { nodeRequire = global.cep_node.require; }
 
-  var fs = null, path = null, os = null, cp = null, https = null, zlib = null;
+  var fs = null, path = null, os = null, cp = null, https = null, http = null, zlib = null, crypto = null;
   if (nodeRequire) {
     try {
       fs = nodeRequire('fs');
@@ -23,6 +23,8 @@
       https = nodeRequire('https');
       zlib = nodeRequire('zlib');
     } catch (e) { nodeRequire = null; }
+    // Only for fetching the speech model; nothing else depends on them.
+    try { http = nodeRequire('http'); crypto = nodeRequire('crypto'); } catch (e2) {}
   }
 
   var isWindows = !!(os && os.platform && os.platform() === 'win32') ||
@@ -256,7 +258,7 @@
     run: run,
     decodeAudio: decodeAudio,
     killAll: killAll,
-    node: function () { requireNode(); return { fs: fs, path: path, os: os, cp: cp, https: https, zlib: zlib }; },
+    node: function () { requireNode(); return { fs: fs, path: path, os: os, cp: cp, https: https, http: http, zlib: zlib, crypto: crypto }; },
     ensureDir: ensureDir
   };
 }(window));

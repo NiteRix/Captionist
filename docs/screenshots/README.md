@@ -18,7 +18,7 @@ come from the actual code.
 | `3-review.png` | Correcting the transcript in place before the captions go in |
 | `4-pop.png`, `4-pop-card.png` | The pop, run and verified |
 | `5-accuracy.png` | Vocabulary, voice focus, pinning captions to the voice, hallucination guard, doubtful-word flag |
-| `6-models.png` | More languages: optional Whisper models, none needed for the built-in engine |
+| `6-model-missing.png`, `7-model-download.png` | A copy installed offline: the panel offers the model download, then fetches it |
 
 `3-review.png` is a real edit session: the harness types a correction through
 the panel's own edit path (`Their was` → `There was`), which is why that row

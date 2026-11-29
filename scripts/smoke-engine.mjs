@@ -15,7 +15,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 
-const [engineDir, testDir] = process.argv.slice(2);
+const [engineDir, testDir] = process.argv.slice(2).map((p) => path.resolve(p));
 const unicode = process.argv.includes('--copy-to-unicode-path');
 const REPO = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 

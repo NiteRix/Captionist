@@ -1,8 +1,8 @@
 /*
  * Tests the parts of Captionist that are pure arithmetic and text handling:
- * turning whisper's tokens into words, and words into captions.
+ * turning the engine's tokens into words, and words into captions.
  *
- * None of it needs Premiere, whisper or an audio file, so all of it runs on
+ * None of it needs Premiere, the speech engine or an audio file, so all of it runs on
  * every push. The chunker in particular decides how the captions actually
  * read, and it is the piece most likely to be tuned later.
  */
@@ -53,7 +53,7 @@ function load(...files) {
   return sandbox;
 }
 
-const { Chunker, Whisper, Subtitles, Speech, Guard, Vocab, Denoise, Png, Pop } = load(
+const { Chunker, Subtitles, Speech, Guard, Vocab, Denoise, Png, Pop } = load(
   'extension/js/png.js',
   'extension/js/pop.js',
   'extension/js/denoise.js',
@@ -61,7 +61,6 @@ const { Chunker, Whisper, Subtitles, Speech, Guard, Vocab, Denoise, Png, Pop } =
   'extension/js/guard.js',
   'extension/js/vocab.js',
   'extension/js/chunker.js',
-  'extension/js/whisper.js',
   'extension/js/subtitles.js'
 );
 
@@ -78,88 +77,6 @@ function say(text, startAt = 0, per = 0.3) {
     confidence: 1
   }));
 }
-
-/* ------------------------------------------------- whisper token handling */
-
-test('tokens reassemble into words, with punctuation attached', () => {
-  const data = {
-    result: { language: 'en' },
-    transcription: [{
-      offsets: { from: 0, to: 2000 },
-      text: ' Hello there, friend',
-      tokens: [
-        { text: '[_BEG_]', offsets: { from: 0, to: 0 }, id: 50363, p: 1 },
-        { text: ' Hello',  offsets: { from: 0, to: 500 }, id: 1, p: 0.9 },
-        { text: ' there',  offsets: { from: 500, to: 900 }, id: 2, p: 0.8 },
-        { text: ',',       offsets: { from: 900, to: 950 }, id: 3, p: 0.7 },
-        { text: ' fri',    offsets: { from: 1000, to: 1400 }, id: 4, p: 0.9 },
-        { text: 'end',     offsets: { from: 1400, to: 1800 }, id: 5, p: 0.6 }
-      ]
-    }]
-  };
-  const { words, language } = Whisper.parse(data);
-  assert.equal(language, 'en');
-  assert.deepEqual(plain(words.map(w => w.text)), ['Hello', 'there,', 'friend']);
-  assert.equal(words[0].start, 0);
-  assert.equal(words[2].end, 1.8, 'a split word ends when its last piece does');
-  assert.equal(words[2].confidence, 0.6, 'confidence is the weakest piece');
-});
-
-test('t_dtw is centiseconds while offsets are milliseconds', () => {
-  // Getting this wrong shifts every caption by a factor of ten.
-  const data = {
-    transcription: [{
-      offsets: { from: 0, to: 5000 },
-      tokens: [
-        { text: ' one', offsets: { from: 1000, to: 1400 }, t_dtw: 120, id: 1, p: 1 },
-        { text: ' two', offsets: { from: 2000, to: 2400 }, t_dtw: 0,   id: 2, p: 1 }
-      ]
-    }]
-  };
-  const { words } = Whisper.parse(data);
-  assert.equal(words[0].start, 1.20, 't_dtw 120 centiseconds is 1.2 s');
-  assert.equal(words[1].start, 2.00, 'no t_dtw falls back to offsets in ms');
-});
-
-test('special tokens never become words', () => {
-  const data = {
-    transcription: [{
-      offsets: { from: 0, to: 1000 },
-      tokens: [
-        { text: '<|notimestamps|>', offsets: { from: 0, to: 0 }, id: 50364, p: 1 },
-        { text: '[_TT_450]', offsets: { from: 0, to: 0 }, id: 50900, p: 1 },
-        { text: ' word', offsets: { from: 100, to: 500 }, id: 1, p: 1 }
-      ]
-    }]
-  };
-  assert.deepEqual(plain(Whisper.parse(data).words.map(w => w.text)), ['word']);
-});
-
-test('out-of-order and missing timings are repaired', () => {
-  const data = {
-    transcription: [{
-      offsets: { from: 0, to: 3000 },
-      tokens: [
-        { text: ' a', offsets: { from: 1000, to: 1500 }, id: 1, p: 1 },
-        { text: ' b', offsets: { from: 500, to: 400 }, id: 2, p: 1 },   // backwards
-        { text: ' c', id: 3, p: 1 }                                      // no timing
-      ]
-    }]
-  };
-  const { words } = Whisper.parse(data);
-  for (let i = 0; i < words.length; i++) {
-    assert.ok(words[i].end > words[i].start, `word ${i} has a real duration`);
-    if (i) { assert.ok(words[i].start >= words[i - 1].start, 'words stay in order'); }
-  }
-});
-
-test('a segment with no tokens still yields a cue', () => {
-  const data = { transcription: [{ offsets: { from: 500, to: 2500 }, text: ' no token detail ' }] };
-  const { words } = Whisper.parse(data);
-  assert.equal(words.length, 1);
-  assert.equal(words[0].text, 'no token detail');
-  assert.equal(words[0].start, 0.5);
-});
 
 /* ------------------------------------------------------------- chunker */
 
@@ -688,7 +605,7 @@ test('the PNG reader handles every row filter', () => {
 
 test('the PNG reader reads a real Chromium screenshot', () => {
   // Written by a real encoder, not ours - zlib levels and filters of its own choosing.
-  const img = Png.decode(new Uint8Array(readFileSync('docs/screenshots/6-models.png')), inflate);
+  const img = Png.decode(new Uint8Array(readFileSync('docs/screenshots/7-model-download.png')), inflate);
   assert.ok(img.width > 300 && img.height > 300, `${img.width}x${img.height}`);
 });
 
@@ -1008,6 +925,98 @@ test('only the engine\'s JSON lines are read as results', () => {
 });
 
 /**
+ * The real model is 650 MB; tests swap in four tiny files with their own
+ * sizes and hashes, and put the real pins back afterwards.
+ */
+import cryptoMod from 'node:crypto';
+import httpMod from 'node:http';
+const TINY = {
+  'encoder.int8.onnx': Buffer.from('encoder '.repeat(5000)),
+  'decoder.int8.onnx': Buffer.from('decoder '.repeat(300)),
+  'joiner.int8.onnx': Buffer.from('joiner '.repeat(200)),
+  'tokens.txt': Buffer.from('<blk> 0\n\u2581the 1\n')
+};
+function tinyModel() {
+  const saved = E.Parakeet.MODEL.map((f) => ({ ...f }));
+  for (const f of E.Parakeet.MODEL) {
+    f.size = TINY[f.name].length;
+    f.sha256 = cryptoMod.createHash('sha256').update(TINY[f.name]).digest('hex');
+  }
+  return () => saved.forEach((v, i) => Object.assign(E.Parakeet.MODEL[i], v));
+}
+
+/** A model host: `broken` paths 404, `corrupt` ones serve the wrong bytes. */
+async function modelServer({ broken = false, corrupt = [] } = {}) {
+  const hits = [];
+  const server = httpMod.createServer((req, res) => {
+    const name = decodeURIComponent(req.url.replace(/^.*\//, ''));
+    hits.push({ name, range: req.headers.range || '' });
+    if (broken || !TINY[name]) { res.writeHead(404); res.end(); return; }
+    let body = corrupt.includes(name) ? Buffer.alloc(TINY[name].length, 120) : TINY[name];
+    const m = /bytes=(\d+)-/.exec(req.headers.range || '');
+    if (m) { body = body.subarray(Number(m[1])); res.writeHead(206, { 'Content-Length': body.length }); }
+    else res.writeHead(200, { 'Content-Length': body.length });
+    res.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}/m/`, hits, close: () => new Promise((r) => server.close(r)) };
+}
+
+await testAsync('the model downloads, checked, falling back to the second host', async () => {
+  const restore = tinyModel();
+  const root = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-dl-'));
+  const dead = await modelServer({ broken: true }), good = await modelServer();
+  const seen = [];
+  try {
+    assert.equal(E.Parakeet.findModel(root), null);
+    const dir = await E.Parakeet.downloadModel(root, (f) => seen.push(f), [dead.url, good.url]);
+    assert.equal(E.Parakeet.findModel(root), dir);
+    for (const f of E.Parakeet.MODEL) assert.deepEqual(fsMod.readFileSync(pathMod.join(dir, f.name)), TINY[f.name]);
+    assert.equal(dead.hits.length, 4, 'each file tried on the first host');
+    assert.equal(seen[seen.length - 1], 1);
+    assert.ok(seen.every((f) => f >= 0 && f <= 1));
+    assert.ok(!fsMod.readdirSync(dir).some((n) => n.endsWith('.part')));
+  } finally { restore(); await dead.close(); await good.close(); fsMod.rmSync(root, { recursive: true, force: true }); }
+});
+
+await testAsync('a half-downloaded file resumes; a corrupt one is refused, not installed', async () => {
+  const restore = tinyModel();
+  const root = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-dl-'));
+  const dir = pathMod.join(root, 'models', E.Parakeet.MODEL_FOLDER);
+  fsMod.mkdirSync(dir, { recursive: true });
+  const enc = TINY['encoder.int8.onnx'];
+  fsMod.writeFileSync(pathMod.join(dir, 'encoder.int8.onnx.part'), enc.subarray(0, 12345));
+  const host = await modelServer();
+  try {
+    await E.Parakeet.downloadModel(root, null, [host.url]);
+    assert.ok(host.hits.find((h) => h.name === 'encoder.int8.onnx').range === 'bytes=12345-', 'resumed from the partial file');
+    assert.deepEqual(fsMod.readFileSync(pathMod.join(dir, 'encoder.int8.onnx')), enc);
+  } catch (e) { restore(); throw e; } finally { await host.close(); }
+
+  fsMod.rmSync(pathMod.join(dir, 'joiner.int8.onnx'));
+  const bad = await modelServer({ corrupt: ['joiner.int8.onnx'] });
+  try {
+    await assert.rejects(E.Parakeet.downloadModel(root, null, [bad.url]), /joiner\.int8\.onnx.*checksum/);
+    assert.ok(!fsMod.existsSync(pathMod.join(dir, 'joiner.int8.onnx')), 'a bad file is never put in place');
+    assert.equal(E.Parakeet.findModel(root), null);
+  } finally { restore(); await bad.close(); fsMod.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the model pins agree everywhere they are written down', () => {
+  const iss = readFileSync('installer/windows/captionist-setup.iss', 'utf8');
+  const sh = readFileSync('scripts/fetch-engine.sh', 'utf8');
+  let total = 0;
+  for (const f of E.Parakeet.MODEL) {
+    total += f.size;
+    assert.ok(sh.includes(f.sha256), `fetch-engine.sh lacks ${f.name}'s hash`);
+    const line = iss.split('\n').find((l) => l.includes("'" + f.name + "'"));
+    assert.ok(line && line.includes(f.sha256) && line.includes(String(f.size)), `the installer pins ${f.name} differently`);
+  }
+  assert.equal(total, E.Parakeet.MODEL_BYTES);
+  for (const src of E.Parakeet.SOURCES) assert.ok(iss.includes(src), `the installer does not use ${src}`);
+});
+
+/**
  * Stands in for sherpa-onnx-offline: same arguments, same output contract.
  * It "hears" each tone burst in the WAV pieces it is given as a word, and
  * reports it 0.16 s early - the way the real model tends to - so the test
@@ -1056,7 +1065,8 @@ await testAsync('the built-in engine runs end to end: cut, decode, reassemble, s
   const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-test-'));
   const model = pathMod.join(dir, 'models', E.Parakeet.MODEL_FOLDER);
   fsMod.mkdirSync(model, { recursive: true });
-  for (const f of Object.values(E.Parakeet.FILES)) fsMod.writeFileSync(pathMod.join(model, f), 'x');
+  const restore = tinyModel();
+  for (const f of E.Parakeet.MODEL) fsMod.writeFileSync(pathMod.join(model, f.name), TINY[f.name]);
   assert.equal(E.Parakeet.findModel(dir), model);
   const binary = fakeEngine(dir);
   process.env.FAKE_LOG = pathMod.join(dir, 'calls.log');
@@ -1071,10 +1081,17 @@ await testAsync('the built-in engine runs end to end: cut, decode, reassemble, s
   }
   const speech = E.Speech.map(samples, rate);
   const seen = [];
-  const res = await E.Parakeet.transcribe({
-    binary, modelDir: model, samples, rate, speech, threads: 2,
-    plan: { groupSeconds: 50 }
-  }, (f) => seen.push(f));
+  // Relative paths, as a portable copy might pass, while the tool itself runs
+  // from the folder holding the pieces.
+  const home = process.cwd();
+  process.chdir(dir);
+  let res;
+  try {
+    res = await E.Parakeet.transcribe({
+      binary: './sherpa-onnx-offline', modelDir: pathMod.join('models', E.Parakeet.MODEL_FOLDER),
+      samples, rate, speech, threads: 2, plan: { groupSeconds: 50 }
+    }, (f) => seen.push(f));
+  } finally { process.chdir(home); }
 
   const words = plain(E.Align.snap(res.words, speech));
   assert.equal(words.length, truth.length, `${words.length} words for ${truth.length} bursts`);
@@ -1088,6 +1105,7 @@ await testAsync('the built-in engine runs end to end: cut, decode, reassemble, s
   assert.ok(seen.every((f, i) => !i || f >= seen[i - 1]), 'progress only moves forward');
   const left = fsMod.readdirSync(osMod.tmpdir()).filter((n) => n.startsWith('captionist-parakeet-'));
   assert.equal(left.length, 0, 'temporary pieces are cleaned up');
+  restore();
   fsMod.rmSync(dir, { recursive: true, force: true });
 });
 

@@ -67,24 +67,24 @@ for %%V in (6 7 8 9 10 11 12) do (
 echo  [ok] Unsigned extensions enabled for CEP 6-12.
 
 rem --- bundled tools ----------------------------------------------------------
-rem Both tools ship inside the extension. Nothing is downloaded at install time:
-rem an installer that fetched an archive and dropped an executable into an app
-rem folder looks exactly like a dropper to heuristic antivirus.
+rem Both programs ship inside the extension; only the speech model (data, not
+rem code) is downloaded later. An installer that fetched an executable into an
+rem app folder would look exactly like a dropper to heuristic antivirus.
 set "MISSING="
 if not exist "%DEST%\bin\ffmpeg.exe"      set "MISSING=!MISSING! ffmpeg"
-if not exist "%DEST%\bin\whisper-cli.exe" set "MISSING=!MISSING! whisper-cli"
+if not exist "%DEST%\bin\sherpa-onnx-offline.exe" set "MISSING=!MISSING! sherpa-onnx-offline"
 
 if defined MISSING (
   echo  [!] These bundled tools are missing:!MISSING!
   echo      Captionist will not be able to transcribe. Re-download the release
   echo      from https://github.com/NiteRix/Captionist/releases
 ) else (
-  echo  [ok] ffmpeg and whisper-cli are bundled - nothing to download.
+  echo  [ok] ffmpeg and the speech engine are bundled.
 )
 
 echo.
-echo  The speech engine is built in - there is nothing to download. Whisper
-echo  models are optional, only for languages it does not cover.
+echo  The first time you open the panel it downloads its speech model
+echo  (about 640 MB, once). The Setup.exe does this during installation.
 
 rem ---------------------------------------------------------------------------
 :done

@@ -73,8 +73,9 @@ echo "  [ok] Unsigned extensions enabled for CEP 6-12."
 # The speech engine and its model ship in the zip. ffmpeg, which reads your
 # timeline's audio, still comes from Homebrew on macOS.
 chmod +x "$DEST/bin/"* 2>/dev/null || true
-if [ -x "$DEST/bin/sherpa-onnx-offline" ] && [ -s "$DEST/models/parakeet-tdt-0.6b-v3/encoder.int8.onnx" ]; then
-  echo "  [ok] Built-in speech engine installed."
+if [ -x "$DEST/bin/sherpa-onnx-offline" ]; then
+  echo "  [ok] Speech engine installed. The first time you open the panel it"
+  echo "       downloads its speech model (about 640 MB, once)."
 else
   echo "  [X] The speech engine is missing from this download. Get the zip again"
   echo "      from the releases page."
@@ -88,10 +89,6 @@ else
   echo "      Or point the panel at your own copy in its Details section."
 fi
 
-echo
-echo "  Whisper is optional: only for languages the built-in engine does not"
-echo "  cover, or for translating to English (brew install whisper-cpp, then"
-echo "  a model from the panel's More languages tab)."
 
 echo
 echo "  ==========================================="

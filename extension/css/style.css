@@ -306,31 +306,23 @@ label.check input { margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
 
 .hidden { display: none !important; }
 
-/* ----------------------------------------------------------------- tabs */
+/* --------------------------------------------------------------- engine */
 
-.tabs {
-  display: flex;
-  gap: 2px;
-  padding: 0 12px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+.engine-name { font-weight: 600; padding: 2px 0; }
+.engine-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #1b1b1b;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
 }
-
-.tab {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-dim);
-  font: inherit;
-  font-weight: 600;
-  padding: 6px 10px;
-  cursor: pointer;
-  margin-bottom: -1px;
-}
-.tab:hover { color: var(--text); }
-.tab.is-active { color: var(--text); border-bottom-color: var(--accent); }
-
-.tabpanel { outline: none; }
+#get-model { margin-top: 6px; }
 
 .two-up { display: flex; gap: 8px; }
 .two-up > div { flex: 1; min-width: 0; }
@@ -362,38 +354,6 @@ label.check input { margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
 }
 .cue-text { flex: 1; white-space: pre-wrap; word-break: break-word; }
 
-/* --------------------------------------------------------------- models */
-
-.model-list { margin: 10px 0; }
-
-.model {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  margin-bottom: 6px;
-  background: var(--host-panel);
-}
-.model-main { flex: 1; min-width: 0; }
-.model-name { font-weight: 600; }
-.model-name .pill {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #1b1b1b;
-  font-size: 9px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  vertical-align: 1px;
-}
-.model-meta { color: var(--text-dim); font-size: 11px; }
-.model-action { flex: 0 0 auto; }
-
 .btn-tiny {
   background: transparent;
   border: 1px solid var(--border);
@@ -407,8 +367,6 @@ label.check input { margin: 0; flex: 0 0 auto; accent-color: var(--accent); }
 .btn-tiny:hover { border-color: var(--accent); color: var(--accent); }
 .btn-tiny.is-danger:hover { border-color: var(--danger); color: var(--danger); }
 .btn-tiny:disabled { opacity: 0.45; cursor: default; }
-
-.model.is-ready { border-color: var(--accent); }
 
 .look-preview {
   width: 100%;

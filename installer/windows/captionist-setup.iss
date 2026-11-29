@@ -28,11 +28,10 @@ UsePreviousAppDir=no
 PrivilegesRequired=lowest
 OutputDir={#SourceRoot}\dist
 OutputBaseFilename=Captionist-{#AppVersion}-Setup
-; The speech model is ~640 MB of int8 weights that barely compress; maximum
-; LZMA effort would cost many minutes of build time for a few megabytes.
-Compression=lzma2/fast
+; Small on purpose: the 640 MB speech model is downloaded while installing,
+; from the [Code] below, instead of being packed in here.
+Compression=lzma2/max
 SolidCompression=yes
-LZMANumBlockThreads=4
 WizardStyle=modern
 UninstallDisplayName={#AppName} for Premiere Pro
 AppSupportURL=https://github.com/NiteRix/Captionist
@@ -42,8 +41,21 @@ AppUpdatesURL=https://github.com/NiteRix/Captionist/releases
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Files]
-Source: "{#SourceRoot}\extension\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceRoot}\extension\*"; DestDir: "{app}"; Excludes: "models\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+; The speech model, fetched into {tmp} by the download page before this runs.
+; A file that is already installed and complete is not fetched again, and one
+; that could not be fetched is skipped: the panel then offers to get it.
+Source: "{tmp}\encoder.int8.onnx"; DestDir: "{app}\models\parakeet-tdt-0.6b-v3"; ExternalSize: 652282294; Flags: external skipifsourcedoesntexist ignoreversion
+Source: "{tmp}\decoder.int8.onnx"; DestDir: "{app}\models\parakeet-tdt-0.6b-v3"; ExternalSize: 11845274; Flags: external skipifsourcedoesntexist ignoreversion
+Source: "{tmp}\joiner.int8.onnx"; DestDir: "{app}\models\parakeet-tdt-0.6b-v3"; ExternalSize: 6355277; Flags: external skipifsourcedoesntexist ignoreversion
+Source: "{tmp}\tokens.txt"; DestDir: "{app}\models\parakeet-tdt-0.6b-v3"; ExternalSize: 93939; Flags: external skipifsourcedoesntexist ignoreversion
+
+[InstallDelete]
+; Left over from versions that used Whisper.
+Type: files; Name: "{app}\bin\whisper-cli.exe"
+Type: files; Name: "{app}\js\models.js"
+Type: files; Name: "{app}\js\whisper.js"
 
 [Registry]
 ; CEP refuses to load unsigned extensions unless debug mode is on. One key per
@@ -62,6 +74,94 @@ Type: filesandordirs; Name: "{app}\models"
 Type: dirifempty; Name: "{app}"
 
 [Code]
+const
+  // NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0), int8 ONNX export by sherpa-onnx.
+  // Tried in order. Must match SOURCES in extension/js/parakeet.js.
+  Source1 = 'https://github.com/NiteRix/Captionist/releases/download/model-parakeet-tdt-0.6b-v3/';
+  Source2 = 'https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/';
+  ModelDir = '{app}\models\parakeet-tdt-0.6b-v3\';
+
+var
+  DownloadPage: TDownloadWizardPage;
+  Need: TStringList;
+
+function OnDownloadProgress(const Url, FileName: String; const Progress, ProgressMax: Int64): Boolean;
+begin
+  Result := True;
+end;
+
+procedure InitializeWizard;
+begin
+  DownloadPage := CreateDownloadPage('Downloading the speech model',
+    'Captionist transcribes on this PC, so it needs its speech model: about 640 MB, once.',
+    @OnDownloadProgress);
+end;
+
+// Queues a file unless the installed copy is already complete. Every file
+// that is fetched is checked against its SHA-256 before it is used.
+procedure Want(const Name, Sha: String; Size: Integer);
+var
+  Got: Integer;
+begin
+  if FileSize(ExpandConstant(ModelDir) + Name, Got) and (Got = Size) then
+    Log('Already installed: ' + Name)
+  else
+    Need.Add(Name + '|' + Sha);
+end;
+
+function TryFrom(const Base: String; var Err: String): Boolean;
+var
+  I, P: Integer;
+  S: String;
+begin
+  DownloadPage.Clear;
+  for I := 0 to Need.Count - 1 do
+  begin
+    S := Need[I];
+    P := Pos('|', S);
+    DownloadPage.Add(Base + Copy(S, 1, P - 1), Copy(S, 1, P - 1), Copy(S, P + 1, Length(S)));
+  end;
+  try
+    DownloadPage.Download;
+    Result := True;
+  except
+    Err := GetExceptionMessage;
+    Log('Download from ' + Base + ' failed: ' + Err);
+    Result := False;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Err1, Err2: String;
+begin
+  Result := True;
+  if CurPageID <> wpReady then exit;
+
+  Need := TStringList.Create;
+  Want('encoder.int8.onnx', '1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479', 652282294);
+  Want('decoder.int8.onnx', '0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5', 11845274);
+  Want('joiner.int8.onnx', 'cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98', 6355277);
+  Want('tokens.txt', 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d', 93939);
+  if Need.Count = 0 then exit;
+
+  DownloadPage.Show;
+  try
+    if not TryFrom(Source1, Err1) then
+      if DownloadPage.AbortedByUser then
+        Log('Model download cancelled.')
+      else if not TryFrom(Source2, Err2) then
+        if not DownloadPage.AbortedByUser then
+          SuppressibleMsgBox('The speech model could not be downloaded right now:' + #13#10 + #13#10 +
+            Err1 + #13#10 + Err2 + #13#10 + #13#10 +
+            'Captionist will install anyway. Open it in Premiere and press ' +
+            '"Download the speech model" when you are online.',
+            mbInformation, MB_OK, IDOK);
+  finally
+    DownloadPage.Hide;
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 var
   Running: Boolean;
@@ -72,18 +172,17 @@ begin
     '/c tasklist /fi "imagename eq Adobe Premiere Pro.exe" | find /i "Adobe Premiere Pro.exe"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
   if Running then
-    MsgBox('Premiere Pro is currently open.' + #13#10 + #13#10 +
+    SuppressibleMsgBox('Premiere Pro is currently open.' + #13#10 + #13#10 +
            'Captionist will install fine, but the panel only appears after you ' +
-           'restart Premiere Pro.', mbInformation, MB_OK);
+           'restart Premiere Pro.', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
-    MsgBox('Captionist is installed.' + #13#10 + #13#10 +
+    SuppressibleMsgBox('Captionist is installed.' + #13#10 + #13#10 +
            'Restart Premiere Pro and open it from:' + #13#10 +
            '    Window  >  Extensions  >  Captionist' + #13#10 + #13#10 +
-           'The speech engine is built in - there is nothing to download. ' +
            'Press Transcribe sequence and it runs entirely on this PC.',
-           mbInformation, MB_OK);
+           mbInformation, MB_OK, IDOK);
 end;

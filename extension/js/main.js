@@ -1,7 +1,6 @@
 /*
- * Panel controller: transcribe the timeline with the built-in engine (or a
- * Whisper model, for languages it does not cover), shape the captions, put
- * them back.
+ * Panel controller: transcribe the timeline with the built-in engine, shape
+ * the captions, put them back.
  */
 (function (global) {
   'use strict';
@@ -9,21 +8,15 @@
   var STORAGE_KEY = 'captionist.settings.v1';
   var RANGES = ['maxWords', 'maxCharsPerLine', 'maxLines', 'maxDuration', 'gapSplit',
                 'maxCps', 'leadOut', 'lowConfidence', 'popFrames'];
-  var CHECKS = ['splitOnPunctuation', 'avoidWidows', 'skipMutedTracks', 'translate', 'attach',
+  var CHECKS = ['splitOnPunctuation', 'avoidWidows', 'skipMutedTracks', 'attach',
                 'denoise', 'dropHallucinations', 'snapEdges'];
-  var PARAKEET = 'parakeet';
-  var ENGINE_VERSION = 3;     // bump to move everyone onto a new default engine
 
   var DEFAULTS = {
-    model: PARAKEET,
-    engineVersion: ENGINE_VERSION,
-    language: 'auto',
     style: 'long',
     prompt: '',
     binName: 'Captions',
     attach: true,
     skipMutedTracks: true,
-    translate: false,
     maxWords: 12,
     maxCharsPerLine: 42,
     maxLines: 2,
@@ -52,7 +45,8 @@
   var busy = false;
   var cancelRequested = false;
   var extensionRoot = '';
-  var tools = { ffmpeg: null, whisper: null, sherpa: null, parakeetModel: null };
+  var tools = { ffmpeg: null, sherpa: null, parakeetModel: null };
+  var fetchingModel = false;
   var rechunkTimer = null;
 
   function $(id) { return document.getElementById(id); }
@@ -92,7 +86,8 @@
 
   function setBusy(on) {
     busy = on;
-    $('transcribe').disabled = on || !sequenceInfo || (!$('model').value && !customModel());
+    $('transcribe').disabled = on || !sequenceInfo || !tools.parakeetModel;
+    $('get-model').disabled = on;
     $('import').disabled = on || !cues || !cues.length;
     $('save').disabled = on || !cues || !cues.length;
     $('refresh').disabled = on;
@@ -119,12 +114,6 @@
     Object.keys(DEFAULTS).forEach(function (k) {
       settings[k] = (stored && stored[k] !== undefined) ? stored[k] : DEFAULTS[k];
     });
-    // Whoever picked a Whisper model before the built-in engine existed starts
-    // on the built-in one; Whisper is still in the list to go back to.
-    if (settings.engineVersion !== ENGINE_VERSION) {
-      settings.model = PARAKEET;
-      settings.engineVersion = ENGINE_VERSION;
-    }
   }
 
   function saveSettings() {
@@ -146,7 +135,6 @@
       $(k + '-out').textContent = readout(k, settings[k]);
     });
     CHECKS.forEach(function (k) { $(k).checked = !!settings[k]; });
-    $('language').value = settings.language;
     $('style').value = settings.style;
     $('prompt').value = settings.prompt;
     $('binName').value = settings.binName;
@@ -158,11 +146,9 @@
       $(k + '-out').textContent = readout(k, settings[k]);
     });
     CHECKS.forEach(function (k) { settings[k] = $(k).checked; });
-    settings.language = $('language').value;
     settings.style = $('style').value;
     settings.prompt = $('prompt').value.trim();
     settings.binName = $('binName').value.trim() || DEFAULTS.binName;
-    settings.model = $('model').value;
     saveSettings();
   }
 
@@ -177,188 +163,57 @@
     saveSettings();
   }
 
-  /* --------------------------------------------------------------- models */
-
-  function customModel() {
-    return $('customModel') ? $('customModel').value.trim() : '';
-  }
-
-  function whisperPath(id) {
-    if (!id || id === PARAKEET) { return null; }
-    try { return global.Models.isInstalled(id) ? global.Models.pathFor(id) : null; }
-    catch (e) { return null; }
-  }
-
-  function firstWhisper() {
-    var ready = [];
-    try { ready = global.Models.installed().filter(function (m) { return m.valid; }); } catch (e) {}
-    return ready.length ? ready[0].id : null;
-  }
-
-  function languageName(code) {
-    var o = $('language').querySelector('option[value="' + code + '"]');
-    return o ? o.textContent : code;
-  }
+  /* --------------------------------------------------------------- engine */
 
   /**
-   * What will actually run, given the picker, the language and Translate:
-   *   { kind: 'parakeet' } | { kind: 'whisper', path, id, note } | { error }
-   * The built-in engine is used whenever it can do the job. When it cannot -
-   * a language outside its 25, or translation - an installed Whisper model
-   * steps in, and the log says so.
+   * The installer fetches the speech model. If it could not - no network at
+   * install time, or a copy set up from the portable zip - the panel offers
+   * to fetch it once, into the extension's own folder.
    */
-  function chooseEngine() {
-    var custom = customModel();
-    if (custom) { return { kind: 'whisper', path: custom, id: custom.replace(/^.*[\\\/]/, '') }; }
-
-    var id = $('model').value;
-    if (id !== PARAKEET) {
-      var p = whisperPath(id);
-      return p ? { kind: 'whisper', path: p, id: id } : { error: 'Pick a speech engine first.' };
+  function refreshEngine() {
+    var hint = $('engine-hint'), btn = $('get-model');
+    // Looked for again each time, so files put there by hand are picked up.
+    if (extensionRoot && !fetchingModel) {
+      try { tools.parakeetModel = global.Parakeet.findModel(extensionRoot); } catch (e) {}
     }
-
-    var why = settings.translate ? 'translating to English needs Whisper'
-      : (!global.Parakeet.supports(settings.language)
-         ? 'the built-in engine does not cover ' + languageName(settings.language) : '');
-    if (!why) {
-      if (!tools.sherpa || !tools.parakeetModel) {
-        return { error: 'The built-in speech engine is missing from this install. ' +
-                        'Reinstall Captionist from the latest Setup.exe.' };
-      }
-      return { kind: 'parakeet' };
-    }
-    var fallback = firstWhisper();
-    if (fallback) {
-      return { kind: 'whisper', path: whisperPath(fallback), id: fallback,
-               note: 'Using Whisper (' + fallback + ') because ' + why + '.' };
-    }
-    return { error: 'Not possible yet: ' + why + '. Download a Whisper model in the More languages tab ' +
-                    'and Captionist will use it for this automatically.' };
-  }
-
-  function refreshModelPicker() {
-    var sel = $('model');
-    var previous = settings.model || sel.value;
-    sel.innerHTML = '';
-
-    var ready = [];
-    try { ready = global.Models.installed().filter(function (m) { return m.valid; }); } catch (e) {}
-
-    var builtIn = document.createElement('option');
-    builtIn.value = PARAKEET;
-    builtIn.textContent = 'Parakeet v3  ·  built in' + (tools.sherpa && tools.parakeetModel ? '' : ' (missing)');
-    sel.appendChild(builtIn);
-
-    ready.forEach(function (m) {
-      var cat = global.Models.byId(m.id);
-      var o = document.createElement('option');
-      o.value = m.id;
-      o.textContent = 'Whisper ' + (cat ? cat.label : m.id) + '  ·  ' + fmtBytes(m.size);
-      sel.appendChild(o);
-    });
-    sel.value = (previous && sel.querySelector('option[value="' + previous + '"]')) ? previous : PARAKEET;
-
-    var plan = sel.value === PARAKEET ? chooseEngine() : null;
-    if (plan && plan.kind === 'whisper') {
-      $('model-hint').textContent = plan.note.replace(/^Using/, 'This will use') +
-        ' Pick Detect, or a language it covers, to go back to Parakeet.';
-    } else if (plan && plan.error && tools.sherpa && tools.parakeetModel) {
-      $('model-hint').textContent = plan.error;
-    } else if (sel.value === PARAKEET) {
-      $('model-hint').textContent = (tools.sherpa && tools.parakeetModel)
-        ? 'Times every word as it hears it, punctuates, and reads 25 European languages. Nothing to download.'
-        : 'Its files are not in this install — reinstall Captionist from the latest Setup.exe.';
+    if (!tools.sherpa) {
+      hint.textContent = 'The speech engine is missing from this install. Reinstall Captionist from the latest Setup.exe.';
+      btn.classList.add('hidden');
+    } else if (!tools.parakeetModel) {
+      hint.textContent = 'The speech model is not downloaded yet (' + fmtBytes(global.Parakeet.MODEL_BYTES) +
+        ', once). The installer normally does this; it may have been offline.';
+      btn.classList.remove('hidden');
     } else {
-      var chosen = global.Models.byId(sel.value);
-      $('model-hint').textContent = chosen
-        ? chosen.speed + ' · ' + chosen.quality + (chosen.multilingual ? ' · multilingual' : ' · English only')
-        : '';
+      hint.textContent = 'Times every word as it hears it and punctuates. Detects English and 24 other ' +
+        'European languages by itself. Runs entirely on this computer.';
+      btn.classList.add('hidden');
     }
     setBusy(busy);
   }
 
-  function approxSize(mb) {
-    return mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
-  }
-
-  function renderModelList() {
-    var host = $('model-list');
-    host.innerHTML = '';
-
-    global.Models.CATALOG.forEach(function (m) {
-      var have = false;
-      try { have = global.Models.isInstalled(m.id); } catch (e) {}
-
-      var row = document.createElement('div');
-      row.className = 'model' + (have ? ' is-ready' : '');
-
-      var main = document.createElement('div');
-      main.className = 'model-main';
-      var name = document.createElement('div');
-      name.className = 'model-name';
-      name.textContent = m.label;
-      if (m.recommended) {
-        var pill = document.createElement('span');
-        pill.className = 'pill';
-        pill.textContent = 'recommended';
-        name.appendChild(pill);
-      }
-      var meta = document.createElement('div');
-      meta.className = 'model-meta';
-      meta.textContent = (have ? 'installed' : '~' + approxSize(m.approxMB)) +
-                         ' · ' + m.speed + ' · ' + m.quality +
-                         (m.multilingual ? '' : ' · English only');
-      main.appendChild(name);
-      main.appendChild(meta);
-
-      var action = document.createElement('div');
-      action.className = 'model-action';
-      var btn = document.createElement('button');
-      btn.className = 'btn-tiny' + (have ? ' is-danger' : '');
-      btn.textContent = have ? 'Remove' : 'Download';
-      btn.addEventListener('click', function () {
-        if (have) { removeModel(m, btn); } else { downloadModel(m, btn, meta); }
-      });
-      action.appendChild(btn);
-
-      row.appendChild(main);
-      row.appendChild(action);
-      host.appendChild(row);
-    });
-
-    try { $('disk-usage').textContent = 'Models on disk: ' + fmtBytes(global.Models.diskUsage()) +
-      '  ·  ' + global.Models.modelsDir(); } catch (e) {}
-  }
-
-  function downloadModel(m, btn, meta) {
-    btn.disabled = true;
-    btn.textContent = 'Starting…';
-    status('Downloading ' + m.label + '…');
-
-    global.Models.download(m.id, function (f, received, total) {
-      btn.textContent = Math.round(f * 100) + '%';
-      meta.textContent = fmtBytes(received) + ' of ' + fmtBytes(total);
-    }).then(function (res) {
-      status(m.label + ' is ready (' + fmtBytes(res.size) + ').', 'good');
-      renderModelList();
-      refreshModelPicker();
+  function getModel() {
+    if (busy || fetchingModel) { return; }
+    fetchingModel = true;
+    cancelRequested = false;
+    setBusy(true);
+    status('Downloading the speech model…');
+    global.Parakeet.downloadModel(extensionRoot, function (f, got, total) {
+      progress(f, 'Downloading the speech model  ' + Math.round(f * 100) + '%  ·  ' +
+               fmtBytes(got) + ' of ' + fmtBytes(total));
+    }).then(function (dir) {
+      tools.parakeetModel = dir;
+      hideProgress();
+      status('Speech model downloaded and checked. Ready to transcribe.', 'good');
     }).catch(function (err) {
-      status(err.message || String(err), 'error');
-      btn.disabled = false;
-      btn.textContent = 'Download';
-      renderModelList();
+      hideProgress();
+      if (cancelRequested) { status('Download stopped. It picks up where it left off next time.'); }
+      else { status(err.message || String(err), 'error'); $('log-card').open = true; }
+    }).then(function () {
+      fetchingModel = false;
+      cancelRequested = false;
+      setBusy(false);
+      refreshEngine();
     });
-  }
-
-  function removeModel(m, btn) {
-    if (!global.confirm('Remove ' + m.label + '? You can download it again later.')) { return; }
-    btn.disabled = true;
-    try {
-      global.Models.remove(m.id);
-      status(m.label + ' removed.');
-    } catch (e) { status(e.message || String(e), 'error'); }
-    renderModelList();
-    refreshModelPicker();
   }
 
   /* ------------------------------------------------------------- sequence */
@@ -710,13 +565,7 @@
 
   function transcribe() {
     if (busy) { return; }
-    var engine = chooseEngine();
-    if (engine.error) { status(engine.error, 'error'); return; }
-    if (engine.kind === 'whisper' && !tools.whisper) {
-      status('whisper-cli is missing from this install. Reinstall Captionist.', 'error');
-      return;
-    }
-    if (engine.note) { logLine(engine.note); }
+    if (!tools.sherpa || !tools.parakeetModel) { refreshEngine(); status($('engine-hint').textContent, 'error'); return; }
 
     cancelRequested = false;
     setBusy(true);
@@ -738,7 +587,7 @@
         skipMutedTracks: settings.skipMutedTracks,
         tracks: 'all',
         denoise: settings.denoise,
-        keepSamples: engine.kind === 'parakeet',
+        keepSamples: true,
         isCancelled: isCancelled
       }, function (f, msg) { progress(f * 0.25, msg); });
     }).then(function (audio) {
@@ -754,39 +603,24 @@
       if (speech) {
         logLine('Speech floor measured at ' + speech.threshold.toFixed(1) + ' dBFS.');
       }
-      if (vocab.terms.length) {
-        logLine('Vocabulary: ' + vocab.terms.length + ' term(s), ' +
-                vocab.rules.length + ' rewrite rule(s).');
+      if (vocab.rules.length) {
+        logLine('Vocabulary: ' + vocab.rules.length + ' rewrite rule(s).');
       }
 
-      if (engine.kind === 'parakeet') {
-        logLine('Engine: Parakeet TDT 0.6B v3 (built in).');
-        var samples = audio.samples;
-        audio.samples = null;
-        return global.Parakeet.transcribe({
-          binary: tools.sherpa,
-          modelDir: tools.parakeetModel,
-          samples: samples,
-          rate: audio.rate,
-          speech: speech,
-          isCancelled: isCancelled
-        }, function (f, msg) { progress(0.25 + f * 0.75, msg); }).then(function (r) {
-          logLine('Read the speech in ' + r.pieces + ' piece(s), cut at pauses.');
-          return r;
-        });
-      }
-
-      logLine('Engine: Whisper ' + engine.id + '.');
-      return global.Whisper.transcribe({
-        whisper: tools.whisper,
-        modelPath: engine.path,
-        modelId: engine.id,
-        wavPath: wav,
-        language: settings.language,
-        translate: settings.translate,
-        prompt: global.Vocab.prompt(vocab),
+      logLine('Engine: Parakeet TDT 0.6B v3.');
+      var samples = audio.samples;
+      audio.samples = null;
+      return global.Parakeet.transcribe({
+        binary: tools.sherpa,
+        modelDir: tools.parakeetModel,
+        samples: samples,
+        rate: audio.rate,
+        speech: speech,
         isCancelled: isCancelled
-      }, function (f, msg) { progress(0.25 + f * 0.75, msg); });
+      }, function (f, msg) { progress(0.25 + f * 0.75, msg); }).then(function (r) {
+        logLine('Read the speech in ' + r.pieces + ' piece(s), cut at pauses.');
+        return r;
+      });
     }).then(function (result) {
       if (wav) { global.Env.remove(wav); wav = null; }
       detectedLanguage = result.language || '';
@@ -993,21 +827,11 @@
   /* ----------------------------------------------------------------- init */
 
   function wire() {
-    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
-      tab.addEventListener('click', function () {
-        Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
-          t.classList.toggle('is-active', t === tab);
-        });
-        ['transcribe', 'models'].forEach(function (name) {
-          $('tab-' + name).classList.toggle('hidden', name !== tab.dataset.tab);
-        });
-        if (tab.dataset.tab === 'models') { renderModelList(); }
-      });
-    });
+    $('get-model').addEventListener('click', getModel);
 
     $('refresh').addEventListener('click', function () {
       invalidateResult();
-      refreshModelPicker();
+      refreshEngine();
       refreshSequence();
     });
 
@@ -1028,7 +852,7 @@
     $('cancel').addEventListener('click', function () {
       cancelRequested = true;
       try { global.Env.killAll(); } catch (e) {}
-      try { global.Models.abortAll(); } catch (e2) {}
+      try { global.Parakeet.abortDownloads(); } catch (e2) {}
       $('progress-text').textContent = 'Stopping…';
     });
 
@@ -1057,12 +881,8 @@
         if (SHAPE[k]) { rechunkSoon(); }
       });
     });
-    $('language').addEventListener('change', function () { uiToSettings(); refreshModelPicker(); });
-    $('translate').addEventListener('change', function () { uiToSettings(); refreshModelPicker(); });
     $('prompt').addEventListener('change', uiToSettings);
     $('binName').addEventListener('change', uiToSettings);
-    $('model').addEventListener('change', function () { uiToSettings(); refreshModelPicker(); });
-    $('customModel').addEventListener('change', function () { setBusy(busy); });
     $('reset-settings').addEventListener('click', function () {
       applyPreset(settings.style);
       rechunkSoon();
@@ -1096,14 +916,11 @@
       return;
     }
     tools.ffmpeg = global.Env.findBinary('ffmpeg', { extensionRoot: extensionRoot, versionArgs: ['-version'] });
-    tools.whisper = global.Env.findBinary('whisper-cli', { extensionRoot: extensionRoot, versionArgs: ['--help'] });
     tools.sherpa = findSherpa();
     tools.parakeetModel = global.Parakeet.findModel(extensionRoot);
     logLine(tools.ffmpeg ? 'ffmpeg: ' + tools.ffmpeg : 'ffmpeg NOT FOUND — audio cannot be read.');
     logLine(tools.sherpa ? 'Speech engine: ' + tools.sherpa : 'Speech engine NOT FOUND — reinstall Captionist.');
-    logLine(tools.parakeetModel ? 'Parakeet model: ' + tools.parakeetModel : 'Parakeet model NOT FOUND — reinstall Captionist.');
-    logLine(tools.whisper ? 'whisper-cli: ' + tools.whisper : 'whisper-cli not found (only needed for Whisper models).');
-    try { logLine('Models folder: ' + global.Models.modelsDir()); } catch (e) {}
+    logLine(tools.parakeetModel ? 'Speech model: ' + tools.parakeetModel : 'Speech model not downloaded yet.');
   }
 
   /**
@@ -1146,7 +963,7 @@
     global.Host.ping().then(function (info) {
       logLine('Premiere Pro ' + info.app + ' · Captionist ' + info.scriptVersion);
       reportEnvironment();
-      refreshModelPicker();
+      refreshEngine();
       return refreshSequence();
     }).catch(function (err) {
       status(err.message || String(err), 'error');

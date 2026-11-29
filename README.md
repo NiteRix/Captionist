@@ -2,9 +2,9 @@
 
 Automatic subtitles for Adobe Premiere Pro, transcribed on your own machine.
 
-No account. No sign-in. No upload. No per-minute billing. No model to pick
-and download: the speech engine — NVIDIA's **Parakeet TDT 0.6B v3** — is
-inside the installer. Your audio never leaves your computer.
+No account. No sign-in. No upload. No per-minute billing. No model to pick:
+the setup installs the speech engine — NVIDIA's **Parakeet TDT 0.6B v3** —
+and downloads its model for you. Your audio never leaves your computer.
 
 Captions start where the words start. Parakeet times each word as it
 recognises it rather than guessing afterwards, and Captionist then pins every
@@ -28,37 +28,41 @@ silence out of a timeline. They install separately and neither needs the other.
    [Releases page](https://github.com/NiteRix/Captionist/releases) and run it.
 2. Restart Premiere Pro.
 3. `Window > Extensions > Captionist`.
-4. **Transcribe sequence.** That is all; there is nothing to download.
+4. **Transcribe sequence.**
 
-No admin rights, no UAC prompt — it installs into your own user folder. The
-installer is about 600 MB because the speech model is in it.
+The setup itself is small. While installing, it downloads the speech model
+(about 640 MB, once), checks every file against a pinned SHA-256, and puts it
+in place; updating or reinstalling does not download it again. If you install
+offline, the panel shows **Download the speech model** the first time you open
+it. No admin rights, no UAC prompt — it installs into your own user folder.
 
 ### macOS
 
 1. Download the portable zip, unpack it, double-click **`Install-Mac.command`**.
    If macOS blocks it, right-click the file and choose **Open**.
 2. `brew install ffmpeg` — the speech engine is bundled, ffmpeg is not yet.
-3. Restart Premiere Pro.
+3. Restart Premiere Pro, open Captionist and press **Download the speech
+   model** (about 640 MB, once).
 
 ---
 
 ## Speech engine
 
 **Parakeet TDT 0.6B v3** (NVIDIA, CC-BY-4.0), run through
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), both bundled. It
-punctuates and capitalises, does not invent sentences over silence the way
-Whisper can, and detects the language by itself among: English, German,
-French, Spanish, Italian, Portuguese, Dutch, Polish, Russian, Ukrainian,
-Swedish, Danish, Finnish, Czech, Slovak, Slovenian, Croatian, Romanian,
-Hungarian, Bulgarian, Greek, Estonian, Latvian, Lithuanian and Maltese.
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It punctuates and
+capitalises, does not invent sentences over silence the way Whisper can, and
+detects the language by itself among: English, German, French, Spanish,
+Italian, Portuguese, Dutch, Polish, Russian, Ukrainian, Swedish, Danish,
+Finnish, Czech, Slovak, Slovenian, Croatian, Romanian, Hungarian, Bulgarian,
+Greek, Estonian, Latvian, Lithuanian and Maltese.
 
-**Other languages, and translation, use Whisper** — optional. Download a
-Whisper model from the **More languages** tab and Captionist switches to it
-on its own whenever you pick a language Parakeet does not cover, or turn on
-*Translate to English*. You can also choose a Whisper model directly in the
-engine picker. Whisper models live in `%APPDATA%\Captionist\models` (macOS:
-`~/Library/Application Support/Captionist/models`), outside the extension
-folder, so updates do not delete them.
+Why this model: as of late 2026 the most accurate open models on the Open ASR
+leaderboard — Nemotron 3.5 Transcribe, Qwen3-ASR — need a GPU server, or a
+second model to work out word timing. Parakeet is the most accurate one that
+runs on an ordinary CPU inside Premiere *and* times every word itself, which
+is what captions live or die by.
+
+It is the only engine. There is no model to choose and no Models tab.
 
 ---
 
@@ -141,8 +145,7 @@ edges next to a pause:
 | Pinned, noisy audio | **100%** | 81% |
 | Pinned, noisy shot inside a quiet timeline | 82% | 82% |
 
-Mid-phrase word times are left to the engine. Whisper models get the same
-pinning.
+Mid-phrase word times are left to the engine.
 
 **Shaping.** Words become captions by greedy accumulation with *scored break
 points* — a full stop beats a comma, which beats a long pause, which beats
@@ -210,7 +213,7 @@ pop** if it did not work.
 
 - Premiere Pro 2019 (13.0) or newer.
 - Windows 10+ or macOS 10.14+.
-- About 700 MB of disk.
+- About 700 MB of disk, and a one-time 640 MB download while installing.
 - CPU only — no GPU needed, and none is used. Parakeet runs at roughly 6×
   realtime on four ordinary CPU cores: about ten seconds per minute of video.
 
@@ -231,12 +234,13 @@ scripts/sync-common.sh          # report drift against Silencer's shared files
 scripts/fetch-engine.sh windows engine-out    # sherpa-onnx + Parakeet, checksummed
 node scripts/smoke-engine.mjs engine-out engine-out-test   # run it through the panel's code
 scripts/build-ffmpeg.sh windows ffmpeg-out/ffmpeg.exe   # needs mingw-w64
-pwsh scripts/build-whisper.ps1 -Output whisper-out/whisper-cli.exe   # needs MSVC
 ```
 
-whisper has to be built with MSVC on Windows rather than cross-compiled: ggml's
-Windows thread-throttling code uses `THREAD_POWER_THROTTLING_STATE`, which
-mingw-w64 v11 headers do not define.
+CI publishes the four model files once, as the `model-parakeet-tdt-0.6b-v3`
+release of this repository, which is where the setup downloads them from (the
+sherpa-onnx project's copy is the fallback). It then installs the built setup
+silently on a Windows runner, checks every downloaded file's hash, and
+transcribes the model's test clips with the copy it installed.
 
 ## Shared code
 
@@ -250,10 +254,7 @@ advisory check — divergence is sometimes correct.
 
 Captionist is MIT — see [LICENSE](LICENSE).
 
-It bundles [ffmpeg](https://ffmpeg.org) (LGPL v2.1),
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and NVIDIA's
-[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
-model, licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)
-— the model folder carries its licence. Whisper models are MIT, published by
-OpenAI.
+It bundles [ffmpeg](https://ffmpeg.org) (LGPL v2.1) and
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and downloads
+NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+model, licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/).
