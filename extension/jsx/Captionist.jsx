@@ -76,7 +76,7 @@ $.captionist = (function () {
             app: String(app.version),
             hasSequence: !!seq,
             sequenceName: seq ? String(seq.name) : '',
-            scriptVersion: '0.2.1'
+            scriptVersion: '0.3.0'
         });
     }
 

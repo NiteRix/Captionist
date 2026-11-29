@@ -144,6 +144,7 @@
    *
    * opts.onLine(text, stream)  every stdout/stderr line, for progress parsing
    * opts.stallSeconds          give up after this long with no output at all
+   * opts.cwd                   working folder for the tool
    *
    * Every long-running job in this panel goes through here, so a single
    * killAll() from the Cancel button stops all of them.
@@ -188,7 +189,7 @@
         for (var i = 0; i < lines.length; i++) { opts.onLine(lines[i], stream); }
       }
 
-      try { child = cp.spawn(binary, args, { windowsHide: true }); }
+      try { child = cp.spawn(binary, args, opts.cwd ? { windowsHide: true, cwd: opts.cwd } : { windowsHide: true }); }
       catch (e) { reject(e); return; }
 
       liveChildren.push(child);

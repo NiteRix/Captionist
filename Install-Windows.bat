@@ -83,9 +83,8 @@ if defined MISSING (
 )
 
 echo.
-echo  Speech models are NOT bundled - they are hundreds of megabytes and which
-echo  one you want is your call. Pick one in the panel^'s Models tab; they are
-echo  stored in %%APPDATA%%\Captionist\models and survive updates.
+echo  The speech engine is built in - there is nothing to download. Whisper
+echo  models are optional, only for languages it does not cover.
 
 rem ---------------------------------------------------------------------------
 :done

@@ -210,6 +210,7 @@
         }
 
         return { path: wav, duration: duration, rate: RATE, speech: speech,
+                 samples: opts.keepSamples ? voice : null,
                  denoised: !!cleaned.profiled, noiseDb: cleaned.noiseDb,
                  skippedClips: skipped, failures: failures };
       });

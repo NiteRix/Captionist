@@ -31,7 +31,7 @@
     var i, j, start, end, sum, v, rms;
 
     for (i = 0; i < count; i++) {
-      start = i * hopSamples - (window - hopSamples) / 2;
+      start = i * hopSamples - Math.floor((window - hopSamples) / 2);
       end = start + window;
       if (start < 0) { start = 0; }
       if (end > samples.length) { end = samples.length; }

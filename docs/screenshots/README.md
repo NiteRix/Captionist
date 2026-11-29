@@ -13,12 +13,12 @@ come from the actual code.
 
 | File | State |
 |---|---|
-| `1-long-form.png` | Long form captions, normal subtitle rhythm |
+| `1-long-form.png` | The built-in engine picked, long form captions, normal subtitle rhythm |
 | `2-short-form.png` | Short form, a few words at a time |
 | `3-review.png` | Correcting the transcript in place before the captions go in |
 | `4-pop.png`, `4-pop-card.png` | The pop, run and verified |
-| `5-accuracy.png` | Vocabulary, voice focus, hallucination guard, doubtful-word flag |
-| `6-models.png` | Model picker, one installed |
+| `5-accuracy.png` | Vocabulary, voice focus, pinning captions to the voice, hallucination guard, doubtful-word flag |
+| `6-models.png` | More languages: optional Whisper models, none needed for the built-in engine |
 
 `3-review.png` is a real edit session: the harness types a correction through
 the panel's own edit path (`Their was` → `There was`), which is why that row

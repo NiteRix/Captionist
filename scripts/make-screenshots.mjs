@@ -37,6 +37,12 @@ const stub = ({ sequence, tmp }) => {
    * zlib that inflates the uncompressed PNGs the fake writes for this harness.
    */
   const files = {};
+  // The engine and model that ship in the installer, so the picker shows them.
+  const EXT = '/Users/you/Library/Application Support/Adobe/CEP/extensions/com.niterix.captionist';
+  files[EXT + '/bin/sherpa-onnx-offline'] = new Uint8Array(1);
+  for (const f of ['encoder.int8.onnx', 'decoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt']) {
+    files[EXT + '/models/parakeet-tdt-0.6b-v3/' + f] = new Uint8Array(1);
+  }
   const fs = {
     existsSync: (p) => p in files || p === tmp,
     statSync: (p) => {
@@ -93,7 +99,7 @@ const stub = ({ sequence, tmp }) => {
         return;
       }
       const answers = {
-        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.2.1', log: [] },
+        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.3.0', log: [] },
         getSequenceInfo: { ...sequence, log: [] },
         importSubtitles: { ok: true, imported: true, attached: true, log: [] }
       };
@@ -102,14 +108,14 @@ const stub = ({ sequence, tmp }) => {
   };
 };
 
-// Word timings shaped the way whisper emits them, so the chunker gets real
+// Word timings shaped the way the engine emits them, so the chunker gets real
 // gaps and punctuation to split on rather than an even metronome.
 const fakeWords = (line, from, doubtful) => {
   let t = from;
   const low = (doubtful || '').split(/\s+/).filter(Boolean);
   return line.split(/\s+/).map((w) => {
     const dur = 0.16 + Math.min(0.42, w.length * 0.042);
-    // Whisper is least certain exactly where it is wrong, which is the whole
+    // The engine is least certain exactly where it is wrong, which is the whole
     // reason the flag is worth showing.
     const shaky = low.indexOf(w.replace(/[^A-Za-z']/g, '')) !== -1;
     const rec = { text: w, start: t, end: t + dur, confidence: shaky ? 0.31 : 0.95 };
@@ -240,14 +246,14 @@ await page.locator('#accuracy-card').screenshot({ path: path.join(OUT, '5-accura
 console.log('5-accuracy.png');
 await page.evaluate(() => { document.getElementById('accuracy-card').open = false; window.scrollTo(0, 0); });
 
-// 6 - the model picker.
+// 6 - the optional Whisper models, for languages the built-in engine does not cover.
 await page.evaluate(() => {
   document.querySelector('.tab[data-tab="models"]').click();
   // No models are on the harness's in-memory disk, so paint the catalogue the way it will look.
   const host = document.getElementById('model-list');
   host.innerHTML = '';
   window.Models.CATALOG.forEach((m, i) => {
-    const have = i === 8;
+    const have = false;
     const row = document.createElement('div');
     row.className = 'model' + (have ? ' is-ready' : '');
     row.innerHTML =
@@ -260,7 +266,7 @@ await page.evaluate(() => {
     host.appendChild(row);
   });
   document.getElementById('disk-usage').textContent =
-    'Models on disk: 1.6 GB  ·  C:\\Users\\you\\AppData\\Roaming\\Captionist\\models';
+    'Models on disk: 0 B  ·  C:\\Users\\you\\AppData\\Roaming\\Captionist\\models';
 });
 await shot('6-models.png');
 

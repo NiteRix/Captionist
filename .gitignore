@@ -7,3 +7,6 @@ ffmpeg-out/
 whisper-out/
 .DS_Store
 Thumbs.db
+extension/models/
+engine-out/
+engine-out-test/

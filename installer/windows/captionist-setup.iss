@@ -8,7 +8,7 @@
   #define SourceRoot "..\.."
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.1"
+  #define AppVersion "0.3.0"
 #endif
 
 #define AppName     "Captionist"
@@ -28,8 +28,11 @@ UsePreviousAppDir=no
 PrivilegesRequired=lowest
 OutputDir={#SourceRoot}\dist
 OutputBaseFilename=Captionist-{#AppVersion}-Setup
-Compression=lzma2/max
+; The speech model is ~640 MB of int8 weights that barely compress; maximum
+; LZMA effort would cost many minutes of build time for a few megabytes.
+Compression=lzma2/fast
 SolidCompression=yes
+LZMANumBlockThreads=4
 WizardStyle=modern
 UninstallDisplayName={#AppName} for Premiere Pro
 AppSupportURL=https://github.com/NiteRix/Captionist
@@ -55,6 +58,7 @@ Root: HKCU; Subkey: "Software\Adobe\CSXS.12"; ValueType: string; ValueName: "Pla
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\models"
 Type: dirifempty; Name: "{app}"
 
 [Code]
@@ -79,8 +83,7 @@ begin
     MsgBox('Captionist is installed.' + #13#10 + #13#10 +
            'Restart Premiere Pro and open it from:' + #13#10 +
            '    Window  >  Extensions  >  Captionist' + #13#10 + #13#10 +
-           'Then pick a speech model in the Models tab. Models are downloaded ' +
-           'separately because they run to hundreds of megabytes, and they are ' +
-           'kept outside the extension folder so updates do not delete them.',
+           'The speech engine is built in - there is nothing to download. ' +
+           'Press Transcribe sequence and it runs entirely on this PC.',
            mbInformation, MB_OK);
 end;

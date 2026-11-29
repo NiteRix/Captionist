@@ -35,6 +35,7 @@ jobs:
           bash -n Uninstall-Mac.command
           bash -n scripts/build-ffmpeg.sh
           bash -n scripts/sync-common.sh
+          bash -n scripts/fetch-engine.sh
 
   drift:
     name: Vendored file drift
@@ -94,10 +95,77 @@ jobs:
           name: whisper-win64
           path: whisper-out/
 
+  # The built-in speech engine: sherpa-onnx plus NVIDIA's Parakeet TDT 0.6B v3.
+  # Fetched at pinned checksums, then run for real through the panel's own
+  # engine code on the platform it ships to, before anything is packaged.
+  engine-windows:
+    name: Speech engine (win64)
+    runs-on: windows-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Cache the engine
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            engine-out
+            engine-out-test
+          key: engine-win64-${{ hashFiles('scripts/fetch-engine.sh') }}
+      - name: Fetch and verify
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/fetch-engine.sh windows engine-out
+      - name: Transcribe the test clips with it
+        run: node scripts/smoke-engine.mjs engine-out engine-out-test
+      - name: Same, from a folder with a non-ASCII name
+        # Advisory: a Windows user folder like "Zoë" must still work. The panel
+        # falls back to the 8.3 short path; this shows whether that holds here.
+        continue-on-error: true
+        run: node scripts/smoke-engine.mjs engine-out engine-out-test --copy-to-unicode-path
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-win64
+          path: engine-out/
+          compression-level: 0
+
+  engine-mac:
+    name: Speech engine (macOS)
+    runs-on: macos-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Cache the engine
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            engine-out
+            engine-out-test
+          key: engine-mac-${{ hashFiles('scripts/fetch-engine.sh') }}
+      - name: Fetch and verify
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/fetch-engine.sh mac engine-out
+      - name: Transcribe the test clips with it
+        run: node scripts/smoke-engine.mjs engine-out engine-out-test
+      # The model is identical on both platforms and comes from the Windows
+      # job; only the macOS binary travels from here.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-mac
+          path: engine-out/bin/
+          compression-level: 0
+
   zip:
     name: Portable zip
     runs-on: ubuntu-latest
-    needs: [ffmpeg, whisper]
+    needs: [ffmpeg, whisper, engine-windows, engine-mac]
     steps:
       - uses: actions/checkout@v4
       # Artifact downloads occasionally die on a connection reset before the
@@ -125,11 +193,37 @@ jobs:
         with:
           name: whisper-win64
           path: extension/bin
+      - uses: actions/download-artifact@v4
+        id: dl-engine
+        continue-on-error: true
+        with:
+          name: engine-win64
+          path: extension
+      - if: steps.dl-engine.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-win64
+          path: extension
+      - uses: actions/download-artifact@v4
+        id: dl-engine-mac
+        continue-on-error: true
+        with:
+          name: engine-mac
+          path: extension/bin
+      - if: steps.dl-engine-mac.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-mac
+          path: extension/bin
       - name: Stage payload
         run: |
           VERSION="$(grep -oP 'ExtensionBundleVersion="\K[^"]+' extension/CSXS/manifest.xml)"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           chmod +x extension/bin/* 2>/dev/null || true
+          for f in bin/sherpa-onnx-offline.exe bin/sherpa-onnx-offline \
+                   models/parakeet-tdt-0.6b-v3/encoder.int8.onnx models/parakeet-tdt-0.6b-v3/tokens.txt; do
+            [ -s "extension/$f" ] || { echo "$f missing - the zip would ship without the engine"; exit 1; }
+          done
           mkdir -p "stage/Captionist-$VERSION"
           cp -R extension "stage/Captionist-$VERSION/"
           cp Install-Windows.bat Uninstall-Windows.bat \
@@ -148,7 +242,7 @@ jobs:
   windows-setup:
     name: Windows .exe
     runs-on: windows-latest
-    needs: [ffmpeg, whisper]
+    needs: [ffmpeg, whisper, engine-windows]
     steps:
       - uses: actions/checkout@v4
       # Artifact downloads occasionally die on a connection reset before the
@@ -176,13 +270,29 @@ jobs:
         with:
           name: whisper-win64
           path: extension/bin
-      - name: Confirm both tools are in the payload
+      - uses: actions/download-artifact@v4
+        id: dl-engine
+        continue-on-error: true
+        with:
+          name: engine-win64
+          path: extension
+      - if: steps.dl-engine.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-win64
+          path: extension
+      - name: Confirm every tool and the model are in the payload
         shell: pwsh
         run: |
-          foreach ($tool in @("ffmpeg.exe", "whisper-cli.exe")) {
-            $p = "extension/bin/$tool"
-            if (-not (Test-Path $p)) { Write-Error "$tool missing - the installer would ship without it"; exit 1 }
-            "{0,8:N2} MB  {1}" -f ((Get-Item $p).Length/1MB), $tool
+          $need = @("bin/ffmpeg.exe", "bin/whisper-cli.exe", "bin/sherpa-onnx-offline.exe",
+                    "models/parakeet-tdt-0.6b-v3/encoder.int8.onnx",
+                    "models/parakeet-tdt-0.6b-v3/decoder.int8.onnx",
+                    "models/parakeet-tdt-0.6b-v3/joiner.int8.onnx",
+                    "models/parakeet-tdt-0.6b-v3/tokens.txt")
+          foreach ($f in $need) {
+            $p = "extension/$f"
+            if (-not (Test-Path $p)) { Write-Error "$f missing - the installer would ship without it"; exit 1 }
+            "{0,8:N2} MB  {1}" -f ((Get-Item $p).Length/1MB), $f
           }
       - name: Read version from manifest
         shell: pwsh
@@ -280,7 +390,7 @@ jobs:
             echo
             sed -e 's/^  //' -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$TAG/g" <<'NOTES'
             Automatic subtitles for Premiere Pro, transcribed on your own
-            machine with Whisper. Nothing is uploaded.
+            machine. Nothing is uploaded, and there is nothing else to install.
 
             ## Download
 
@@ -289,24 +399,26 @@ jobs:
             | **Windows** | `Captionist-__VERSION__-Setup.exe` — run it, restart Premiere |
             | **macOS** | `Captionist-__VERSION__-portable.zip` — unpack, double-click `Install-Mac.command` |
 
-            Then open **Window > Extensions > Captionist** and pick a speech
-            model in the Models tab.
+            Then open **Window > Extensions > Captionist** and press
+            **Transcribe sequence**.
 
             ## Notes
 
-            - **Models are not bundled.** They run from 75 MB to about 3 GB and
-              which one suits you depends on your machine, so Captionist
-              downloads the one you choose into your user data folder, where
-              updates will not delete it. Large v3 Turbo is the best balance
-              for most people.
-            - **ffmpeg and whisper.cpp are built in on Windows** — purpose-built
-              small binaries, nothing is downloaded at install time. macOS needs
-              `brew install ffmpeg whisper-cpp` for now.
+            - **The speech engine is built in.** NVIDIA's Parakeet TDT 0.6B v3
+              (CC-BY-4.0) runs through sherpa-onnx, both inside the installer —
+              which is why it is about 600 MB. It covers English and 24 other
+              European languages and needs no download.
+            - **Whisper is optional**, for languages Parakeet does not cover
+              (Arabic, Hindi, Japanese, Korean, Chinese, Turkish…) or for
+              translating to English. Download a model from the panel's
+              *More languages* tab only if you need one.
+            - ffmpeg and whisper.cpp are built in on Windows. macOS still needs
+              `brew install ffmpeg` for reading audio.
             - Windows will warn that the installer is unsigned, and antivirus
               may scan the bundled tools the first time they run. Both are
               expected.
             - Transcription happens entirely offline. The only network request
-              Captionist ever makes is fetching the model you asked for.
+              Captionist ever makes is fetching a Whisper model you asked for.
 
             Verify a download against `SHA256SUMS.txt` if you want to.
           NOTES

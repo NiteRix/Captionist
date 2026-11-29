@@ -70,28 +70,28 @@ killall cfprefsd >/dev/null 2>&1 || true
 echo "  [ok] Unsigned extensions enabled for CEP 6-12."
 
 # --- tools -------------------------------------------------------------------
-# No macOS binaries are bundled yet, so both tools come from Homebrew.
-# Captionist looks on your PATH automatically.
-MISSING=""
-command -v ffmpeg      >/dev/null 2>&1 || MISSING="$MISSING ffmpeg"
-[ -x "$DEST/bin/whisper-cli" ] || command -v whisper-cli >/dev/null 2>&1 || MISSING="$MISSING whisper-cli"
-
-if [ -z "$MISSING" ]; then
-  echo "  [ok] ffmpeg and whisper-cli are both available."
+# The speech engine and its model ship in the zip. ffmpeg, which reads your
+# timeline's audio, still comes from Homebrew on macOS.
+chmod +x "$DEST/bin/"* 2>/dev/null || true
+if [ -x "$DEST/bin/sherpa-onnx-offline" ] && [ -s "$DEST/models/parakeet-tdt-0.6b-v3/encoder.int8.onnx" ]; then
+  echo "  [ok] Built-in speech engine installed."
 else
-  echo "  [!] Not found on this Mac:$MISSING"
-  echo
-  echo "      Captionist does not yet bundle macOS binaries. Install them with:"
-  echo "          brew install ffmpeg whisper-cpp"
-  echo
-  echo "      Or point the panel at your own copies in its Details section."
+  echo "  [X] The speech engine is missing from this download. Get the zip again"
+  echo "      from the releases page."
+fi
+
+if command -v ffmpeg >/dev/null 2>&1; then
+  echo "  [ok] ffmpeg is available."
+else
+  echo "  [!] ffmpeg was not found. Install it with:"
+  echo "          brew install ffmpeg"
+  echo "      Or point the panel at your own copy in its Details section."
 fi
 
 echo
-echo "  Speech models are NOT bundled - they run to hundreds of megabytes and"
-echo "  which one you want is your call. Pick one in the panel's Models tab;"
-echo "  they live in ~/Library/Application Support/Captionist/models and"
-echo "  survive updates."
+echo "  Whisper is optional: only for languages the built-in engine does not"
+echo "  cover, or for translating to English (brew install whisper-cpp, then"
+echo "  a model from the panel's More languages tab)."
 
 echo
 echo "  ==========================================="

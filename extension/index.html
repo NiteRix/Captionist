@@ -23,14 +23,14 @@
 
 <nav class="tabs" role="tablist">
   <button class="tab is-active" data-tab="transcribe" role="tab">Transcribe</button>
-  <button class="tab" data-tab="models" role="tab">Models</button>
+  <button class="tab" data-tab="models" role="tab">More languages</button>
 </nav>
 
 <main>
   <!-- ------------------------------------------------------- transcribe -->
   <section id="tab-transcribe" class="tabpanel">
     <div class="field">
-      <label for="model">Model</label>
+      <label for="model">Speech engine</label>
       <select id="model"></select>
       <p id="model-hint" class="hint"></p>
     </div>
@@ -53,6 +53,15 @@
           <option value="ko">Korean</option>
           <option value="zh">Chinese</option>
           <option value="ru">Russian</option>
+          <option value="uk">Ukrainian</option>
+          <option value="sv">Swedish</option>
+          <option value="da">Danish</option>
+          <option value="fi">Finnish</option>
+          <option value="cs">Czech</option>
+          <option value="ro">Romanian</option>
+          <option value="el">Greek</option>
+          <option value="hu">Hungarian</option>
+          <option value="bg">Bulgarian</option>
           <option value="tr">Turkish</option>
           <option value="pl">Polish</option>
         </select>
@@ -77,8 +86,8 @@
     </div>
 
     <p id="empty-hint" class="hint empty-hint">
-      Transcribing reads your timeline audio and runs it through Whisper on this
-      machine. Nothing is uploaded, and nothing in your project changes until you
+      Transcribing reads your timeline audio and runs it through the built-in speech engine on
+      this machine. Nothing is uploaded, and nothing in your project changes until you
       choose to bring the subtitles in.
     </p>
 
@@ -91,7 +100,7 @@
       <div id="detected" class="threshold-readout"></div>
       <div id="quality" class="quality hidden"></div>
       <p class="hint">Click any caption to correct it before it is committed.
-        Underlined words are ones Whisper was unsure of.</p>
+        Underlined words are ones the engine was unsure of.</p>
       <div class="find-bar">
         <input type="text" id="find" placeholder="Find">
         <input type="text" id="replace" placeholder="Replace with">
@@ -154,29 +163,39 @@
         <label for="prompt">Vocabulary</label>
         <textarea id="prompt" rows="5" spellcheck="false"
                   placeholder="NiteRix&#10;Premiere Pro&#10;nite rix -&gt; NiteRix&#10;you tube -&gt; YouTube"></textarea>
-        <p class="hint">One per line. A plain term is shown to Whisper before it
-          starts, so it leans toward that spelling. A line with
-          <code>wrong -&gt; right</code> also rewrites it afterwards, wherever it
-          appears. Either side can be several words.</p>
+        <p class="hint">One per line. A line with <code>wrong -&gt; right</code>
+          rewrites it after transcribing, wherever it appears; either side can be
+          several words. With a Whisper model, plain terms are also shown to it
+          before it starts, so it leans toward that spelling.</p>
       </div>
 
       <div class="field">
         <label class="check"><input type="checkbox" id="denoise" checked><span>Focus on the voice</span></label>
-        <p class="hint">Before Whisper listens, steady background — fans, hum, hiss, room
+        <p class="hint">Before the engine listens, steady background — fans, hum, hiss, room
           tone — is measured from the quiet parts of your timeline and turned down,
           and everything outside the range a voice uses is filtered off. The voice
           itself passes through unchanged.</p>
       </div>
 
       <div class="field">
-        <label class="check"><input type="checkbox" id="dropHallucinations" checked><span>Drop captions with no speech under them</span></label>
-        <p class="hint">Whisper cannot say "I heard nothing", so over silence it
-          invents — stock phrases, or the last line repeated. Captionist measures
-          the audio itself and throws those away, listing every one in the log.</p>
+        <label class="check"><input type="checkbox" id="snapEdges" checked><span>Pin captions to the voice</span></label>
+        <p class="hint">Where a word starts or ends next to a pause — which is
+          where captions appear and disappear — its time is moved onto the exact
+          10&nbsp;ms where the voice rises or falls, as long as that is within a
+          fifth of a second of what the engine heard. Mid-phrase timing is left
+          to the engine.</p>
       </div>
 
       <div class="field">
-        <label for="lowConfidence">Flag words Whisper scored below <b id="lowConfidence-out">60%</b></label>
+        <label class="check"><input type="checkbox" id="dropHallucinations" checked><span>Drop captions with no speech under them</span></label>
+        <p class="hint">A speech model can hear words in noise that is not
+          speech — and Whisper in particular invents stock phrases over silence.
+          Captionist measures the audio itself and throws those away, listing
+          every one in the log.</p>
+      </div>
+
+      <div class="field">
+        <label for="lowConfidence">Flag words the engine scored below <b id="lowConfidence-out">60%</b></label>
         <input type="range" id="lowConfidence" min="0" max="0.95" step="0.05" value="0.6">
         <p class="hint">Flagged words are underlined in the preview so a
           correction pass only has to look at them. Editing a word clears its flag.</p>
@@ -226,8 +245,12 @@
   <!-- ----------------------------------------------------------- models -->
   <section id="tab-models" class="tabpanel hidden">
     <p class="hint">
-      Models run entirely on this machine. Bigger is more accurate and slower.
-      <b>Large v3 Turbo</b> is the best balance for most people.
+      <b>You do not need anything here.</b> Captionist's built-in engine,
+      Parakeet v3, handles English and 24 other European languages with no
+      download. Whisper models are only for languages it does not cover —
+      Arabic, Hindi, Japanese, Korean, Chinese, Turkish and so on — and for
+      translating to English. Captionist switches to one automatically when it
+      is needed.
     </p>
     <div id="model-list" class="model-list"></div>
     <p id="disk-usage" class="hint"></p>
@@ -255,6 +278,8 @@
 <script src="js/speech.js"></script>
 <script src="js/timeline-audio.js"></script>
 <script src="js/whisper.js"></script>
+<script src="js/align.js"></script>
+<script src="js/parakeet.js"></script>
 <script src="js/guard.js"></script>
 <script src="js/vocab.js"></script>
 <script src="js/chunker.js"></script>

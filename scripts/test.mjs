@@ -13,6 +13,7 @@ import pathMod from 'node:path';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import zlibMod from 'node:zlib';
+import { createRequire } from 'node:module';
 import { createPremiere, encodePng } from './fake-premiere.mjs';
 
 let passed = 0, failed = 0;
@@ -845,6 +846,261 @@ await testAsync('upgraded captions are found by their start and end, even beside
   const res = await p.host.popTargets({ cues: spans.map(([a, b]) => [a / 30, b / 30]) });
   assert.equal(res.targets.length, 4, 'only the four captions, not the long title');
   assert.ok(res.targets.every((t) => t.track === capTrack));
+});
+
+/* ------------------------------------------------------ Parakeet engine */
+
+
+/** The real Env, TimelineAudio, Align and Parakeet, with a real Node behind them. */
+function loadEngine() {
+  const sandbox = {
+    Math, Number, String, Array, Object, JSON, Date, RegExp, Promise, Error,
+    Float32Array, Float64Array, Uint8Array, Uint16Array, Int16Array, DataView, ArrayBuffer, Buffer,
+    isFinite, isNaN, parseFloat, parseInt, decodeURIComponent, console, setTimeout, clearTimeout,
+    navigator: { platform: 'Linux' },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    process,
+    require: createRequire(import.meta.url)
+  };
+  sandbox.window = sandbox;
+  sandbox.global = sandbox;
+  vm.createContext(sandbox);
+  for (const f of ['env', 'denoise', 'speech', 'timeline-audio', 'align', 'parakeet']) {
+    vm.runInContext(readFileSync(`extension/js/${f}.js`, 'utf8'), sandbox, { filename: f });
+  }
+  return sandbox;
+}
+const E = loadEngine();
+
+/** A speech map with loud hops exactly over the given [start, end] spans. */
+function mapOf(spans, duration, hop = 0.01) {
+  const db = new Float64Array(Math.ceil(duration / hop)).fill(-80);
+  for (const [a, b] of spans) for (let h = Math.round(a / hop); h < Math.round(b / hop); h++) db[h] = -20;
+  return { db, hop, threshold: -45, duration };
+}
+
+test('Parakeet tokens become words, with punctuation attached and the offset applied', () => {
+  const w = plain(E.Align.words({
+    tokens: [' Hel', 'lo', ',', ' wor', 'ld', '.'],
+    timestamps: [0.0, 0.16, 0.32, 0.48, 0.64, 0.8],
+    durations: [0.16, 0.16, 0.08, 0.16, 0.16, 0.56],
+    ys_log_probs: [-0.01, -0.02, -0.01, -0.9, -0.01, -0.01]
+  }, 10));
+  assert.deepEqual(w.map((x) => x.text), ['Hello,', 'world.']);
+  assert.equal(w[0].start, 10);
+  assert.ok(Math.abs(w[1].start - 10.48) < 1e-9);
+  // The full stop's 0.56 s is the pause after the word, not part of it.
+  assert.ok(Math.abs(w[1].end - 10.8) < 1e-9, `world ends at ${w[1].end}`);
+  assert.ok(w[1].confidence < 0.5 && w[0].confidence > 0.95, 'the least sure piece sets the word score');
+});
+
+test('a bare space token still starts a new word, and split UTF-8 bytes rejoin', () => {
+  const w = plain(E.Align.words({
+    tokens: [' caf', '<0xC3>', '<0xA9>', ' ', '<0xC3>', '<0xA0>', ' la'],
+    timestamps: [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+    durations: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+  }));
+  assert.deepEqual(w.map((x) => x.text), ['café', 'à', 'la']);
+  assert.ok(Math.abs(w[1].start - 0.4) < 1e-9);
+});
+
+test('word edges next to a pause snap onto the voice', () => {
+  const map = mapOf([[1.00, 1.40], [1.43, 1.90], [2.50, 3.00]], 4);
+  const raw = [
+    { text: 'one', start: 0.84, end: 1.40, confidence: 1 },   // model 160 ms early
+    { text: 'two', start: 1.44, end: 2.08, confidence: 1 },   // runs 180 ms long
+    { text: 'three', start: 2.56, end: 2.90, confidence: 1 }
+  ];
+  const w = plain(E.Align.snap(raw, map));
+  assert.ok(Math.abs(w[0].start - 1.00) < 0.011, `start ${w[0].start}`);
+  assert.ok(Math.abs(w[1].end - 1.90) < 0.011, `end ${w[1].end}`);
+  assert.ok(Math.abs(w[2].start - 2.50) < 0.011 && Math.abs(w[2].end - 3.00) < 0.011);
+  // 30 ms inside a phrase is not a pause: that boundary keeps the model's time.
+  assert.equal(w[0].end, 1.40);
+  assert.equal(w[1].start, 1.44);
+  assert.equal(raw[0].start, 0.84, 'the input is left alone');
+});
+
+test('snapping never reaches past its window or across a neighbour', () => {
+  const map = mapOf([[1.0, 1.5], [2.0, 2.5]], 3);
+  // Model says 1.2 s, inside speech: the rise at 1.0 is beyond the 0.16 s
+  // look-back, and the one at 2.0 is across voice, not silence. Left alone.
+  const far = plain(E.Align.snap([{ text: 'x', start: 1.2, end: 1.45, confidence: 1 }], map));
+  assert.equal(far[0].start, 1.2);
+  const two = plain(E.Align.snap([
+    { text: 'a', start: 1.02, end: 1.48, confidence: 1 },
+    { text: 'b', start: 2.02, end: 2.48, confidence: 1 }
+  ], map));
+  assert.ok(two[0].end <= two[1].start);
+  assert.ok(two.every((x) => x.end - x.start >= 0.05));
+});
+
+test('the speech meter works at sample rates with an odd 10 ms hop', () => {
+  const rate = 22050, a = new Float32Array(rate);
+  for (let i = Math.floor(rate / 4); i < Math.floor(rate * 3 / 4); i++) a[i] = 0.5 * Math.sin(i * 0.05);
+  const m = E.Speech.map(a, rate);
+  assert.ok([...m.db].every((d) => Number.isFinite(d)), 'no NaN levels');
+  assert.ok(E.Speech.quietFraction(m, 0.3, 0.7) < 0.05 && E.Speech.quietFraction(m, 0, 0.2) > 0.9);
+});
+
+test('pauses are found in a noisy stretch between quiet ones', () => {
+  // 0-10 s and 20-30 s: silent room. 10-20 s: loud background at -30 dB,
+  // well above the timeline-wide threshold, with a voice at -10 dB over it.
+  const map = mapOf([[2, 3], [24, 25]], 30);
+  for (let h = 1000; h < 2000; h++) map.db[h] = -30;
+  for (let h = 1300; h < 1400; h++) map.db[h] = -10;
+  const w = plain(E.Align.snap([{ text: 'loud', start: 12.84, end: 14.2, confidence: 1 }], map));
+  assert.ok(Math.abs(w[0].start - 13.0) < 0.011, `start ${w[0].start}`);
+  assert.ok(Math.abs(w[0].end - 14.0) < 0.011, `end ${w[0].end}`);
+});
+
+test('a word the model put early, inside a pause, moves through the silence to the voice', () => {
+  const map = mapOf([[1.0, 1.5], [3.0, 3.5]], 5);
+  // 0.45 s early, all of it silence: moved.
+  const near = plain(E.Align.snap([{ text: 'a', start: 2.55, end: 3.4, confidence: 1 }], map));
+  assert.ok(Math.abs(near[0].start - 3.0) < 0.011, `start ${near[0].start}`);
+  // 0.9 s early: further than the engine is ever that wrong, so not trusted.
+  const far = plain(E.Align.snap([{ text: 'b', start: 2.1, end: 3.4, confidence: 1 }], map));
+  assert.equal(far[0].start, 2.1);
+  // A sentence-final word the model let run 0.5 s into the pause is pulled back.
+  const tail = plain(E.Align.snap([{ text: 'end.', start: 1.0, end: 2.0, confidence: 1 }], map));
+  assert.ok(Math.abs(tail[0].end - 1.5) < 0.011, `end ${tail[0].end}`);
+});
+
+test('the timeline is cut only inside pauses, into pieces of at most 45 s', () => {
+  // Two-second phrases with 0.4 s pauses, for five minutes.
+  const spans = [];
+  for (let t = 0.5; t < 299; t += 2.4) spans.push([t, t + 2]);
+  const map = mapOf(spans, 300);
+  const pieces = plain(E.Parakeet.plan(300, map));
+  assert.ok(pieces.length >= 7, `${pieces.length} pieces`);
+  assert.equal(pieces[0].start, 0);
+  assert.equal(pieces[pieces.length - 1].end, 300);
+  for (let i = 0; i < pieces.length; i++) {
+    assert.ok(pieces[i].end - pieces[i].start <= 45 + 1e-9);
+    if (i) assert.equal(pieces[i].start, pieces[i - 1].end, 'no gaps, no overlaps');
+    if (i) {
+      const cut = pieces[i].start;
+      assert.ok(!spans.some(([a, b]) => cut > a && cut < b), `cut at ${cut} lands inside a phrase`);
+    }
+  }
+});
+
+test('pieces with no speech at all are not sent to the engine', () => {
+  const map = mapOf([[2, 10], [140, 150]], 200);
+  const pieces = plain(E.Parakeet.plan(200, map));
+  assert.ok(pieces.length >= 2);
+  for (const p of pieces) {
+    assert.ok((p.start < 10 && p.end > 2) || (p.start < 150 && p.end > 140), `silent piece ${p.start}-${p.end}`);
+  }
+});
+
+test('only the engine\'s JSON lines are read as results', () => {
+  const out = plain(E.Parakeet.parseOutput([
+    'OfflineRecognizerConfig(...)',
+    '{"lang": "", "text": " Hi.", "timestamps": [0.08], "durations": [0.24], "tokens":[" Hi."], "words": []}',
+    '----',
+    '{"lang": "", "text": "", "timestamps": [], "durations": [], "tokens":[], "words": []}'
+  ]));
+  assert.equal(out.length, 2);
+  assert.deepEqual(out[0].tokens, [' Hi.']);
+  assert.ok(E.Parakeet.supports('auto') && E.Parakeet.supports('de') && !E.Parakeet.supports('ar'));
+});
+
+/**
+ * Stands in for sherpa-onnx-offline: same arguments, same output contract.
+ * It "hears" each tone burst in the WAV pieces it is given as a word, and
+ * reports it 0.16 s early - the way the real model tends to - so the test
+ * also proves the absolute times survive the cutting and get snapped back.
+ */
+function fakeEngine(dir) {
+  const file = pathMod.join(dir, 'sherpa-onnx-offline');
+  fsMod.writeFileSync(file, `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+const need = ['--encoder=', '--decoder=', '--joiner=', '--tokens='];
+for (const n of need) {
+  const a = args.find((x) => x.startsWith(n));
+  if (!a || !fs.existsSync(a.slice(n.length))) { console.error('missing ' + n); process.exit(1); }
+}
+if (!args.includes('--model-type=nemo_transducer')) { console.error('wrong model type'); process.exit(1); }
+console.error('recognizer created in 1.234 s');
+const files = args.filter((a) => !a.startsWith('--'));
+fs.appendFileSync(process.env.FAKE_LOG, files.length + '\\n');
+for (const f of files) {
+  const b = fs.readFileSync(f);                       // relative: run from the pieces' folder
+  const rate = b.readUInt32LE(24), n = (b.length - 44) / 2;
+  const tokens = [], ts = [], ds = [];
+  let on = -1, k = 0;
+  for (let i = 0; i <= n; i += 80) {
+    const v = i < n ? Math.abs(b.readInt16LE(44 + i * 2)) : 0;
+    let loud = false;
+    for (let j = i; j < Math.min(n, i + 80); j++) if (Math.abs(b.readInt16LE(44 + j * 2)) > 3000) { loud = true; break; }
+    if (loud && on < 0) on = i;
+    if (!loud && on >= 0) {
+      const s = Math.max(0, on / rate - 0.16), e = i / rate;
+      tokens.push(' w' + (k++), '.'); ts.push(+s.toFixed(2), +(e - 0.08).toFixed(2)); ds.push(+(e - s - 0.08).toFixed(2), 0.4);
+      on = -1;
+    }
+  }
+  console.error(f);
+  console.log(JSON.stringify({ lang: '', text: '', timestamps: ts, durations: ds, tokens, ys_log_probs: tokens.map(() => -0.05), words: [] }));
+  console.error('----');
+}
+`);
+  fsMod.chmodSync(file, 0o755);
+  return file;
+}
+
+await testAsync('the built-in engine runs end to end: cut, decode, reassemble, snap', async () => {
+  const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-test-'));
+  const model = pathMod.join(dir, 'models', E.Parakeet.MODEL_FOLDER);
+  fsMod.mkdirSync(model, { recursive: true });
+  for (const f of Object.values(E.Parakeet.FILES)) fsMod.writeFileSync(pathMod.join(model, f), 'x');
+  assert.equal(E.Parakeet.findModel(dir), model);
+  const binary = fakeEngine(dir);
+  process.env.FAKE_LOG = pathMod.join(dir, 'calls.log');
+
+  // 100 s of tone bursts ("words") with pauses between them.
+  const rate = 16000, truth = [];
+  const samples = new Float32Array(rate * 100);
+  for (let t = 0.73; t < 98; t += 1.37) {
+    const len = 0.31 + (truth.length % 5) * 0.07;
+    truth.push([t, t + len]);
+    for (let i = Math.round(t * rate); i < Math.round((t + len) * rate); i++) samples[i] = 0.5 * Math.sin(i * 0.11);
+  }
+  const speech = E.Speech.map(samples, rate);
+  const seen = [];
+  const res = await E.Parakeet.transcribe({
+    binary, modelDir: model, samples, rate, speech, threads: 2,
+    plan: { groupSeconds: 50 }
+  }, (f) => seen.push(f));
+
+  const words = plain(E.Align.snap(res.words, speech));
+  assert.equal(words.length, truth.length, `${words.length} words for ${truth.length} bursts`);
+  assert.ok(res.pieces >= 3, `${res.pieces} pieces`);
+  assert.ok(fsMod.readFileSync(process.env.FAKE_LOG, 'utf8').trim().split('\n').length >= 2, 'batched into several runs');
+  let worst = 0;
+  words.forEach((w, i) => { worst = Math.max(worst, Math.abs(w.start - truth[i][0]), Math.abs(w.end - truth[i][1])); });
+  assert.ok(worst < 0.02, `worst edge off by ${worst.toFixed(3)} s`);
+  assert.ok(words.every((w) => /^w\d+\.$/.test(w.text)), 'full stops attach to their word');
+  assert.equal(seen[seen.length - 1], 1);
+  assert.ok(seen.every((f, i) => !i || f >= seen[i - 1]), 'progress only moves forward');
+  const left = fsMod.readdirSync(osMod.tmpdir()).filter((n) => n.startsWith('captionist-parakeet-'));
+  assert.equal(left.length, 0, 'temporary pieces are cleaned up');
+  fsMod.rmSync(dir, { recursive: true, force: true });
+});
+
+await testAsync('an engine that answers for too few pieces is an error, not missing captions', async () => {
+  const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-test-'));
+  const bin = pathMod.join(dir, 'engine');
+  fsMod.writeFileSync(bin, '#!/bin/sh\necho \'{"tokens":[],"timestamps":[],"durations":[]}\'\n');
+  fsMod.chmodSync(bin, 0o755);
+  const samples = new Float32Array(16000 * 60).map((_, i) => (Math.floor(i / 8000) % 3 ? 0.5 * Math.sin(i * 0.1) : 0));
+  await assert.rejects(E.Parakeet.transcribe({
+    binary: bin, modelDir: dir, samples, rate: 16000, speech: E.Speech.map(samples, 16000)
+  }), /answered for 1 of 2/);
+  fsMod.rmSync(dir, { recursive: true, force: true });
 });
 
 console.log(`\n${passed} passed, ${failed} failed.`);

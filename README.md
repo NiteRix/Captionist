@@ -2,9 +2,14 @@
 
 Automatic subtitles for Adobe Premiere Pro, transcribed on your own machine.
 
-No account. No sign-in. No upload. No per-minute billing. Your audio never
-leaves your computer — the only network request Captionist ever makes is
-fetching the speech model you asked for.
+No account. No sign-in. No upload. No per-minute billing. No model to pick
+and download: the speech engine — NVIDIA's **Parakeet TDT 0.6B v3** — is
+inside the installer. Your audio never leaves your computer.
+
+Captions start where the words start. Parakeet times each word as it
+recognises it rather than guessing afterwards, and Captionist then pins every
+caption edge that sits next to a pause onto the exact 10 ms where the voice
+begins or ends.
 
 Two shapes of caption: **short form**, a few words at a time for vertical
 video, and **long form**, normal readable subtitles. Both adjustable. Captions
@@ -23,51 +28,44 @@ silence out of a timeline. They install separately and neither needs the other.
    [Releases page](https://github.com/NiteRix/Captionist/releases) and run it.
 2. Restart Premiere Pro.
 3. `Window > Extensions > Captionist`.
-4. Open the **Models** tab and download a speech model.
+4. **Transcribe sequence.** That is all; there is nothing to download.
 
-No admin rights, no UAC prompt — it installs into your own user folder.
+No admin rights, no UAC prompt — it installs into your own user folder. The
+installer is about 600 MB because the speech model is in it.
 
 ### macOS
 
 1. Download the portable zip, unpack it, double-click **`Install-Mac.command`**.
    If macOS blocks it, right-click the file and choose **Open**.
-2. `brew install ffmpeg whisper-cpp` — macOS binaries are not bundled yet.
-3. Restart Premiere Pro, then pick a model in the **Models** tab.
+2. `brew install ffmpeg` — the speech engine is bundled, ffmpeg is not yet.
+3. Restart Premiere Pro.
 
 ---
 
-## Models
+## Speech engine
 
-Models are **not** bundled. They run from about 75 MB to 3 GB, and which one
-suits you depends entirely on your machine and your patience, so Captionist
-downloads the one you pick.
+**Parakeet TDT 0.6B v3** (NVIDIA, CC-BY-4.0), run through
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), both bundled. It
+punctuates and capitalises, does not invent sentences over silence the way
+Whisper can, and detects the language by itself among: English, German,
+French, Spanish, Italian, Portuguese, Dutch, Polish, Russian, Ukrainian,
+Swedish, Danish, Finnish, Czech, Slovak, Slovenian, Croatian, Romanian,
+Hungarian, Bulgarian, Greek, Estonian, Latvian, Lithuanian and Maltese.
 
-| Model | Roughly | Notes |
-|---|---|---|
-| Tiny | 75 MB | Fastest, rough. Fine for rough cuts. |
-| Base | 142 MB | Quick and usable. |
-| Small | 466 MB | Good accuracy, still fast. |
-| **Large v3 Turbo** | 1.6 GB | **Best balance for most people.** |
-| Large v3 Turbo (compressed) | ~550 MB | Nearly the same, much smaller. |
-| Large v3 | 2.9 GB | Best accuracy, slowest. |
-
-Sizes are approximate; the panel shows the real figure from the server before
-downloading anything.
-
-Models live in `%APPDATA%\Captionist\models` (macOS:
-`~/Library/Application Support/Captionist/models`) — deliberately **outside**
-the extension folder, because installing an update deletes that folder and
-would otherwise throw away a multi-gigabyte download every time.
-
-`.en` models are English-only and a little sharper on English than the
-multilingual ones of the same size.
+**Other languages, and translation, use Whisper** — optional. Download a
+Whisper model from the **More languages** tab and Captionist switches to it
+on its own whenever you pick a language Parakeet does not cover, or turn on
+*Translate to English*. You can also choose a Whisper model directly in the
+engine picker. Whisper models live in `%APPDATA%\Captionist\models` (macOS:
+`~/Library/Application Support/Captionist/models`), outside the extension
+folder, so updates do not delete them.
 
 ---
 
 ## Use
 
 1. Open the sequence.
-2. Pick a model and a caption style.
+2. Pick a caption style.
 3. **Transcribe sequence.**
 4. Adjust the shape if you want — the preview updates instantly, without
    re-running the model.
@@ -112,13 +110,39 @@ instant.
 
 **Audio.** Every source file on the audio tracks is decoded once, only across
 the span the timeline actually uses, then painted into a single 16 kHz mono
-stream honouring in-points, clip speed and overlap. Whisper gets one
-continuous take, which keeps its context across cuts and means every timestamp
-it returns is already a timeline timestamp.
+stream honouring in-points, clip speed and overlap. The engine gets one
+continuous take, and every timestamp that comes back is already a timeline
+timestamp.
 
-**Transcription.** whisper.cpp runs locally, with `--dtw` for proper
-word-level timing. Segment-level timing is not enough when a caption holds
-three words for under a second.
+**Transcription.** The timeline is cut into pieces of 15–45 seconds, always in
+the middle of a pause and never through a word, and handed to the engine a few
+minutes at a time so the progress bar moves and memory stays flat however long
+the video is. Each piece's word times are shifted back onto the timeline.
+
+**Timing.** Parakeet is a transducer: it decides when each piece of a word
+happens as part of recognising it, in 80 ms steps, so its timing is native
+rather than reconstructed afterwards. That is good to about two frames. The
+moments people notice — a caption appearing, a caption leaving — almost
+always sit next to a pause, and a pause can be located in the audio to 10 ms.
+So **Pin captions to the voice** (Accuracy, on by default) moves each word
+edge that borders at least 40 ms of real silence onto the exact point the
+voice rises or falls. It only ever shortens a word across silence, so a gap
+inside a phrase — the closure before a hard consonant — cannot drag a caption
+late, and "silence" is judged against the few seconds around each word, so a
+noisy shot between quiet ones still has its pauses found.
+
+Measured on synthesised speech with exactly known word times, for caption
+edges next to a pause:
+
+| | Starts within 1 frame (33 ms) | Ends within 1 frame |
+|---|---|---|
+| Parakeet alone | 27–33% | 13–18% |
+| Pinned, clean audio | **100%** | 82% |
+| Pinned, noisy audio | **100%** | 81% |
+| Pinned, noisy shot inside a quiet timeline | 82% | 82% |
+
+Mid-phrase word times are left to the engine. Whisper models get the same
+pinning.
 
 **Shaping.** Words become captions by greedy accumulation with *scored break
 points* — a full stop beats a comma, which beats a long pause, which beats
@@ -126,7 +150,7 @@ simply running out of room. Plus widow control so a single short word is not
 left stranded, and frame snapping so Premiere never sees a part-frame
 boundary.
 
-**Noise.** Before Whisper listens, the timeline audio is cleaned up for
+**Noise.** Before the engine listens, the timeline audio is cleaned up for
 speech. Anything below 80 Hz — rumble, handling noise, mains hum — is filtered
 off, along with hiss above 7.6 kHz. Then the steady background is measured
 from the quietest parts of the timeline and subtracted, frequency by
@@ -186,17 +210,15 @@ pop** if it did not work.
 
 - Premiere Pro 2019 (13.0) or newer.
 - Windows 10+ or macOS 10.14+.
-- A few GB of disk for whichever model you choose.
-- CPU only — no GPU needed, and none is used.
-
-Rough speeds on a modern CPU: tiny ~10–20× realtime, base ~7–12×,
-small ~3–5×, large-v3-turbo ~3–5×, large-v3 ~0.5–1×.
+- About 700 MB of disk.
+- CPU only — no GPU needed, and none is used. Parakeet runs at roughly 6×
+  realtime on four ordinary CPU cores: about ten seconds per minute of video.
 
 ## Not yet
 
 - **A pop without the Upgrade step.** That needs an API Premiere does not
   have yet.
-- **macOS binaries.** Homebrew for now.
+- **ffmpeg on macOS.** Homebrew for now; the speech engine is bundled.
 - **Speaker labels.**
 
 ## Building
@@ -206,6 +228,8 @@ node scripts/check-syntax.mjs   # parse everything, check the manifest
 node scripts/test.mjs           # word parsing and caption shaping
 scripts/sync-common.sh          # report drift against Silencer's shared files
 
+scripts/fetch-engine.sh windows engine-out    # sherpa-onnx + Parakeet, checksummed
+node scripts/smoke-engine.mjs engine-out engine-out-test   # run it through the panel's code
 scripts/build-ffmpeg.sh windows ffmpeg-out/ffmpeg.exe   # needs mingw-w64
 pwsh scripts/build-whisper.ps1 -Output whisper-out/whisper-cli.exe   # needs MSVC
 ```
@@ -226,7 +250,10 @@ advisory check — divergence is sometimes correct.
 
 Captionist is MIT — see [LICENSE](LICENSE).
 
-It bundles [ffmpeg](https://ffmpeg.org) (LGPL v2.1) and
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT); both ship their
-licence and build recipe alongside the binary in `extension/bin/`. Whisper
-models are MIT, published by OpenAI.
+It bundles [ffmpeg](https://ffmpeg.org) (LGPL v2.1),
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT) and
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and NVIDIA's
+[Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+model, licensed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/)
+— the model folder carries its licence. Whisper models are MIT, published by
+OpenAI.
