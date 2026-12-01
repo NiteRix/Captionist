@@ -53,10 +53,9 @@ function load(...files) {
   return sandbox;
 }
 
-const { Chunker, Subtitles, Speech, Guard, Vocab, Denoise, Png, Pop } = load(
+const { Chunker, Subtitles, Speech, Guard, Vocab, Png, Pop } = load(
   'extension/js/png.js',
   'extension/js/pop.js',
-  'extension/js/denoise.js',
   'extension/js/speech.js',
   'extension/js/guard.js',
   'extension/js/vocab.js',
@@ -486,106 +485,6 @@ test('find and replace rewrites every caption that matches', () => {
   assert.equal(out[0].start, cues[0].start, 'timings must not move');
 });
 
-/* -------------------------------------------------------- noise reduction */
-
-/**
- * Something with the shape of speech: a 130 Hz voice with formant-like
- * harmonics, spoken in syllables, with real pauses between phrases.
- */
-function voiceLike(seconds, rate) {
-  const x = new Float32Array(Math.round(seconds * rate));
-  const phrases = [[0.5, 2.2], [2.8, 4.6], [5.3, 7.0]];
-  for (let i = 0; i < x.length; i++) {
-    const t = i / rate;
-    if (!phrases.some(([a, b]) => t >= a && t < b)) { continue; }
-    const syllable = Math.max(0, Math.sin(2 * Math.PI * 4 * t));
-    let v = 0;
-    for (let h = 1; h <= 24; h++) {
-      const f = 130 * h;
-      const formant = Math.exp(-((f - 700) ** 2) / 2e5) + 0.6 * Math.exp(-((f - 1200) ** 2) / 3e5) + 0.25 * Math.exp(-((f - 2600) ** 2) / 6e5);
-      v += formant * Math.sin(2 * Math.PI * f * t + h);
-    }
-    x[i] = 0.25 * syllable * v;
-  }
-  return x;
-}
-
-function roomNoise(n, rate, rms) {
-  let seed = 11, brown = 0;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff * 2 - 1; };
-  const x = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    brown = brown * 0.995 + rnd() * 0.05;
-    x[i] = brown * 0.6 + 0.08 * Math.sin(2 * Math.PI * 60 * i / rate) + rnd() * 0.12;
-  }
-  let e = 0; for (const v of x) { e += v * v; }
-  const k = rms / Math.sqrt(e / n);
-  for (let i = 0; i < n; i++) { x[i] *= k; }
-  return x;
-}
-
-function speechBand(x, rate) {
-  const y = new Float32Array(x);
-  Denoise._biquad(y, rate, 'high', 80, 0.5412);
-  Denoise._biquad(y, rate, 'high', 80, 1.3066);
-  Denoise._biquad(y, rate, 'low', 7600, 0.7071);
-  return y;
-}
-
-await testAsync('background noise is turned down and the voice is kept', async () => {
-  const rate = 16000;
-  const voice = voiceLike(8, rate);
-  let e = 0; for (const v of voice) { e += v * v; }
-  const noise = roomNoise(voice.length, rate, Math.sqrt(e / voice.length) / 3);   // about 10 dB SNR
-  const noisy = voice.map((v, i) => v + noise[i]);
-  const out = (await Denoise.clean(noisy, rate, {})).samples;
-  const ref = speechBand(voice, rate);
-
-  let pausesIn = 0, pausesOut = 0, xy = 0, xx = 0, yy = 0;
-  for (let i = 0; i < out.length; i++) {
-    if (Math.abs(voice[i]) < 1e-9) { pausesIn += noisy[i] ** 2; pausesOut += out[i] ** 2; }
-    else { xy += out[i] * ref[i]; xx += ref[i] ** 2; yy += out[i] ** 2; }
-  }
-  const quieter = 10 * Math.log10(pausesIn / pausesOut);
-  const kept = xy / Math.sqrt(xx * yy);
-  assert.ok(quieter > 12, `the room should drop by more than 12 dB, dropped ${quieter.toFixed(1)}`);
-  assert.ok(kept > 0.95, `the voice should survive nearly intact, correlation ${kept.toFixed(3)}`);
-  assert.equal(out.length, noisy.length);
-});
-
-await testAsync('clean audio comes through unchanged', async () => {
-  const rate = 16000;
-  const voice = voiceLike(8, rate);
-  const quiet = roomNoise(voice.length, rate, 0.0002);
-  const x = voice.map((v, i) => v + quiet[i]);
-  const ref = speechBand(x, rate);
-  const out = (await Denoise.clean(x, rate, {})).samples;
-  let diff = 0, sig = 0;
-  for (let i = 0; i < out.length; i++) { diff += (out[i] - ref[i]) ** 2; sig += ref[i] ** 2; }
-  assert.ok(10 * Math.log10(sig / diff) > 40, `changed by more than it should: ${(10 * Math.log10(sig / diff)).toFixed(1)} dB below the signal`);
-});
-
-await testAsync('gaps of digital silence are not mistaken for the room', async () => {
-  // A timeline with an empty gap: the noise profile must come from the room,
-  // not from the zeros, or nothing would be subtracted.
-  const rate = 16000;
-  const voice = voiceLike(8, rate);
-  const noise = roomNoise(voice.length, rate, 0.03);
-  const x = voice.map((v, i) => v + noise[i]);
-  x.fill(0, 7.2 * rate, 8 * rate);
-  const res = await Denoise.clean(x, rate, {});
-  assert.ok(res.profiled, 'a noise profile should have been measured');
-  assert.ok(res.noiseDb > -60 && res.noiseDb < -20, `profile level ${res.noiseDb}`);
-});
-
-await testAsync('cleaning can be cancelled', async () => {
-  const x = roomNoise(16000 * 120, 16000, 0.05);
-  let err = null;
-  try { await Denoise.clean(x, 16000, { isCancelled: () => true }); } catch (e) { err = e; }
-  assert.ok(err && /cancel/i.test(err.message));
-});
-
-
 /* ------------------------------------------------------------- the pop */
 
 const inflate = (b) => new Uint8Array(zlibMod.inflateSync(b));
@@ -782,7 +681,7 @@ function loadEngine() {
   sandbox.window = sandbox;
   sandbox.global = sandbox;
   vm.createContext(sandbox);
-  for (const f of ['env', 'denoise', 'speech', 'timeline-audio', 'align', 'parakeet']) {
+  for (const f of ['env', 'speech', 'timeline-audio', 'align', 'parakeet']) {
     vm.runInContext(readFileSync(`extension/js/${f}.js`, 'utf8'), sandbox, { filename: f });
   }
   return sandbox;
@@ -852,12 +751,56 @@ test('snapping never reaches past its window or across a neighbour', () => {
   assert.ok(two.every((x) => x.end - x.start >= 0.05));
 });
 
+test('pauses are found under rumble and hum louder than the voice', () => {
+  const rate = 16000, a = new Float32Array(rate * 4);
+  let br = 0, seed = 3;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) * 2 - 1;
+  for (let i = 0; i < a.length; i++) {
+    br = 0.999 * br + 0.02 * rnd();                       // deep rumble
+    a[i] = 0.3 * br + 0.1 * Math.sin(2 * Math.PI * 50 * i / rate);   // and mains hum, twice the voice
+    const t = i / rate;
+    if ((t > 1 && t < 1.8) || (t > 2.5 && t < 3.2)) a[i] += 0.1 * Math.sin(2 * Math.PI * 700 * t) * Math.sin(2 * Math.PI * 4 * t);
+  }
+  const mean = (db, a0, b0) => { let t = 0, c = 0; for (let h = Math.round(a0 * 100); h < Math.round(b0 * 100); h++) { t += db[h]; c++; } return t / c; };
+  const raw = E.Speech.envelope(a, rate), m = E.Speech.map(a, rate);
+  const before = mean(raw, 1.1, 1.7) - mean(raw, 1.9, 2.4), after = mean(m.db, 1.1, 1.7) - mean(m.db, 1.9, 2.4);
+  assert.ok(before < 4, `unfiltered, voice and pause are ${before.toFixed(1)} dB apart`);
+  assert.ok(after > 10, `measured in the voice band they are ${after.toFixed(1)} dB apart`);
+  // And that is enough for pinning, which judges pauses locally.
+  const w = plain(E.Align.snap([{ text: 'one', start: 0.85, end: 1.8, confidence: 1 }, { text: 'two', start: 2.4, end: 3.2, confidence: 1 }], m));
+  assert.ok(Math.abs(w[1].start - 2.5) < 0.06, `second phrase pinned to ${w[1].start}`);
+});
+
 test('the speech meter works at sample rates with an odd 10 ms hop', () => {
   const rate = 22050, a = new Float32Array(rate);
   for (let i = Math.floor(rate / 4); i < Math.floor(rate * 3 / 4); i++) a[i] = 0.5 * Math.sin(i * 0.05);
   const m = E.Speech.map(a, rate);
   assert.ok([...m.db].every((d) => Number.isFinite(d)), 'no NaN levels');
   assert.ok(E.Speech.quietFraction(m, 0.3, 0.7) < 0.05 && E.Speech.quietFraction(m, 0, 0.2) > 0.9);
+});
+
+test('the guard call in the panel keeps a word said five times', () => {
+  const said = ['no', 'no', 'no', 'no', 'no'].map((t, i) => ({ text: t, start: i * 0.3, end: i * 0.3 + 0.25, confidence: 1 }));
+  assert.equal(Guard.clean(said, null, {}).words.length, 1, 'the old Whisper rule would collapse them');
+  assert.equal(Guard.clean(said, null, { loops: false }).words.length, 5);
+  assert.ok(/loops: false/.test(readFileSync('extension/js/main.js', 'utf8')), 'main.js passes loops: false');
+});
+
+test('repeated words stay in, shown once with a count', () => {
+  const w = (text, start, end) => ({ text, start, end, confidence: 0.9 });
+  const out = plain(E.Align.countRepeats([
+    w('No,', 1.0, 1.2), w('no,', 1.3, 1.5), w('no.', 1.6, 1.9),
+    w('I', 2.2, 2.3), w('said', 2.3, 2.6), w('no.', 2.7, 3.0),
+    w('No.', 4.5, 4.8),                      // a second answer after a real pause
+    w('very', 5.0, 5.2), w('Very', 5.25, 5.5), w('good', 5.5, 5.8)
+  ]));
+  assert.deepEqual(out.map((x) => x.text), ['No x3.', 'I', 'said', 'no.', 'No.', 'very x2', 'good']);
+  assert.equal(out[0].start, 1.0);
+  assert.equal(out[0].end, 1.9, 'the counted word spans every repeat');
+  assert.equal(out[0].repeats, 3);
+  // Through the real chunker: the count stays on the word, never wraps away from it.
+  const cues = plain(Chunker.build(out, { preset: 'short' }));
+  assert.ok(cues.some((c) => c.text.includes('No x3.')), JSON.stringify(cues.map((c) => c.text)));
 });
 
 test('pauses are found in a noisy stretch between quiet ones', () => {
@@ -1083,6 +1026,7 @@ await testAsync('the built-in engine runs end to end: cut, decode, reassemble, s
   }
   const speech = E.Speech.map(samples, rate);
   const seen = [];
+  const before = new Set(fsMod.readdirSync(osMod.tmpdir()));
   // Relative paths, as a portable copy might pass, while the tool itself runs
   // from the folder holding the pieces.
   const home = process.cwd();
@@ -1105,7 +1049,7 @@ await testAsync('the built-in engine runs end to end: cut, decode, reassemble, s
   assert.ok(words.every((w) => /^w\d+\.$/.test(w.text)), 'full stops attach to their word');
   assert.equal(seen[seen.length - 1], 1);
   assert.ok(seen.every((f, i) => !i || f >= seen[i - 1]), 'progress only moves forward');
-  const left = fsMod.readdirSync(osMod.tmpdir()).filter((n) => n.startsWith('captionist-parakeet-'));
+  const left = fsMod.readdirSync(osMod.tmpdir()).filter((n) => n.startsWith('captionist-parakeet-') && !before.has(n));
   assert.equal(left.length, 0, 'temporary pieces are cleaned up');
   restore();
   fsMod.rmSync(dir, { recursive: true, force: true });
@@ -1147,10 +1091,50 @@ test('only clear speech with no words in it is re-read', () => {
   const map = mapOf([[1, 2], [3, 3.3], [5, 6], [10, 80]], 90);
   const words = [{ text: 'a', start: 1.1, end: 1.9 }];
   const miss = plain(E.Parakeet.missedSpeech(words, map, 90));
-  // [1,2] has a word; [3,3.3] is too short to be a sentence; [10,80] is too long to be one.
-  assert.equal(miss.length, 1);
-  assert.ok(Math.abs(miss[0].speechStart - 5) < 0.011 && Math.abs(miss[0].speechEnd - 6) < 0.011);
-  assert.ok(miss[0].start < 5 && miss[0].end > 6, 'padded either side');
+  // [1,2] has a word and [3,3.3] is too short to be a sentence. [5,6] is a
+  // sentence with nothing heard in it.
+  const sentence = miss.find((m) => Math.abs(m.speechStart - 5) < 0.011 && Math.abs(m.speechEnd - 6) < 0.011);
+  assert.ok(sentence, JSON.stringify(miss));
+  assert.ok(sentence.start < 5 && sentence.end > 6, 'padded either side');
+  // [10,80] never goes quiet, so it is found as a long gap between words
+  // that is mostly sound, and re-read in pieces no longer than usual.
+  const rest = miss.filter((m) => m !== sentence);
+  assert.ok(rest.length >= 3, JSON.stringify(rest));
+  assert.ok(rest.every((m) => m.end - m.start <= E.Parakeet.PLAN.maxLen + 1e-9));
+  for (let t = 10.5; t < 80; t += 1) assert.ok(rest.some((m) => m.start <= t && m.end >= t), `${t} s is not re-read`);
+  assert.ok(!rest.some((m) => m.start > 80.5), 'nothing past the sound');
+  // A quiet gap is not re-read: nobody is talking in it.
+  const quiet = plain(E.Parakeet.missedSpeech([{ text: 'a', start: 1, end: 2 }, { text: 'b', start: 30, end: 31 }], mapOf([[1, 2], [30, 31]], 40), 40));
+  assert.equal(quiet.length, 0);
+});
+
+await testAsync('a sentence lost under background voices is found by the gap between words', async () => {
+  const dir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'captionist-test-'));
+  const model = pathMod.join(dir, 'models', E.Parakeet.MODEL_FOLDER);
+  fsMod.mkdirSync(model, { recursive: true });
+  const restore = tinyModel();
+  for (const f of E.Parakeet.MODEL) fsMod.writeFileSync(pathMod.join(model, f.name), TINY[f.name]);
+  const binary = fakeEngine(dir);
+  process.env.FAKE_LOG = pathMod.join(dir, 'calls.log');
+  process.env.FAKE_DROP = '1';
+  // Words as loud bursts over a constant murmur that never drops below the
+  // speech threshold, so there is no pause anywhere.
+  const rate = 16000, truth = [], samples = new Float32Array(rate * 60);
+  for (let i = 0; i < samples.length; i++) samples[i] = 0.05 * Math.sin(i * 0.37);
+  for (let t = 0.6; t < 58; t += 1.4) {
+    truth.push([t, t + 0.7]);
+    for (let i = Math.round(t * rate); i < Math.round((t + 0.7) * rate); i++) samples[i] = 0.5 * Math.sin(i * 0.11);
+  }
+  try {
+    const speech = E.Speech.map(samples, rate);
+    const res = await E.Parakeet.transcribe({ binary, modelDir: model, samples, rate, speech, threads: 2, plan: { minGap: 1.5 } });
+    assert.ok(res.rescuedWords >= 2, `${res.rescuedWords} words recovered`);
+    assert.equal(res.words.length, truth.length, `${res.words.length} words for ${truth.length}`);
+  } finally {
+    delete process.env.FAKE_DROP;
+    restore();
+    fsMod.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 await testAsync('an engine that answers for too few pieces is an error, not missing captions', async () => {
@@ -1163,6 +1147,88 @@ await testAsync('an engine that answers for too few pieces is an error, not miss
     binary: bin, modelDir: dir, samples, rate: 16000, speech: E.Speech.map(samples, 16000)
   }), /answered for 1 of \d/);
   fsMod.rmSync(dir, { recursive: true, force: true });
+});
+
+/* ------------------------------------------------------ nested sequences */
+
+/** A Premiere project with nested sequences, just enough for getSequenceInfo. */
+function nestProject() {
+  const TPS = 254016000000, T = (sec) => ({ ticks: String(Math.round(sec * TPS)), seconds: sec });
+  let node = 0;
+  const seqs = [];
+  const media = (path) => ({ nodeId: 'm' + (++node), isSequence: () => false, getMediaPath: () => path });
+  function sequence(name) {
+    const tracks = [];
+    const seq = {
+      name, sequenceID: 's' + (++node), timebase: String(TPS / 30), end: T(0),
+      projectItem: { nodeId: 'n' + node, isSequence: () => true, getMediaPath: () => '' },
+      get audioTracks() {
+        const a = tracks.map((t) => { const c = t.clips.slice(); c.numItems = c.length; return { name: t.name, isMuted: () => t.muted, clips: c }; });
+        a.numTracks = a.length; return a;
+      },
+      videoTracks: Object.assign([], { numTracks: 0 }),
+      track(muted = false) { const t = { name: 'A' + (tracks.length + 1), muted, clips: [] }; tracks.push(t); return t; },
+      add(track, { start, end, inPoint = 0, speed = 1, item, name = 'clip' }) {
+        track.clips.push({ name, start: T(start), end: T(end), inPoint: T(inPoint), outPoint: T(inPoint + (end - start) * speed),
+                           projectItem: item, getSpeed: () => speed, disabled: false });
+        const e = Number(seq.end.ticks) / TPS; if (end > e) seq.end = T(end);
+      }
+    };
+    seqs.push(seq);
+    return seq;
+  }
+  const project = { sequences: seqs, activeSequence: null };
+  Object.defineProperty(seqs, 'numSequences', { get: () => seqs.length });
+  const sandbox = { JSON, Math, Number, String, Array, Date, isNaN, isFinite, parseFloat, Object, $: {}, app: { version: '26.0', project } };
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync('extension/jsx/Captionist.jsx', 'utf8'), sandbox, { filename: 'Captionist.jsx' });
+  return { sequence, media, project, info: () => JSON.parse(sandbox.$.captionist.getSequenceInfo('{}')) };
+}
+
+test('audio inside a nested sequence is found and placed on the timeline', () => {
+  const p = nestProject();
+  const nest = p.sequence('Dialogue nest');
+  const a = nest.track(), muted = nest.track(true);
+  nest.add(a, { start: 0, end: 12, inPoint: 100, item: p.media('/m/interview.wav'), name: 'interview' });
+  nest.add(a, { start: 13, end: 30, inPoint: 0, item: p.media('/m/pickup.wav'), name: 'pickup' });
+  nest.add(muted, { start: 0, end: 30, item: p.media('/m/scratch.wav') });
+  const main = p.sequence('Edit');
+  const t = main.track();
+  main.add(t, { start: 0, end: 40, item: p.media('/m/noise-bed.wav'), name: 'room tone' });
+  const t2 = main.track();
+  // The nest sits at 10-20 s, trimmed to start 5 s into itself.
+  main.add(t2, { start: 10, end: 20, inPoint: 5, item: nest.projectItem, name: 'Dialogue nest' });
+  p.project.activeSequence = main;
+
+  const info = p.info();
+  const clips = info.audioTracks[1].clips;
+  assert.equal(clips.length, 2, JSON.stringify(clips));
+  const [iv, pu] = clips;
+  assert.equal(iv.mediaPath, '/m/interview.wav');
+  assert.ok(Math.abs(iv.start - 10) < 1e-6 && Math.abs(iv.end - 17) < 1e-6, `${iv.start}-${iv.end}`);
+  assert.ok(Math.abs(iv.inPoint - 105) < 1e-6, 'starts 5 s into the interview file');
+  assert.equal(pu.mediaPath, '/m/pickup.wav');
+  assert.ok(Math.abs(pu.start - 18) < 1e-6 && Math.abs(pu.end - 20) < 1e-6, 'trimmed to where the nest ends');
+  assert.ok(!clips.some((c) => c.mediaPath === '/m/scratch.wav'), 'a muted track inside the nest stays muted');
+  assert.equal(info.warnings.length, 0, info.warnings.join('; '));
+  assert.ok(info.log.some((l) => /Nested sequence "Dialogue nest": 2 audio clip/.test(l)));
+});
+
+test('a nest inside a nest, sped up, still lands on the right frames', () => {
+  const p = nestProject();
+  const inner = p.sequence('inner');
+  inner.add(inner.track(), { start: 2, end: 8, inPoint: 0, item: p.media('/m/vo.wav') });
+  const middle = p.sequence('middle');
+  middle.add(middle.track(), { start: 1, end: 11, inPoint: 0, item: inner.projectItem });
+  const main = p.sequence('main');
+  // middle played at 2x from 4 s on the main timeline: middle time m -> main 4 + m / 2.
+  main.add(main.track(), { start: 4, end: 9, inPoint: 0, speed: 2, item: middle.projectItem });
+  p.project.activeSequence = main;
+  const [c] = p.info().audioTracks[0].clips;
+  // vo.wav plays in inner 2-8 -> middle 3-9 -> main 5.5-8.5, at 2x.
+  assert.equal(c.mediaPath, '/m/vo.wav');
+  assert.ok(Math.abs(c.start - 5.5) < 1e-6 && Math.abs(c.end - 8.5) < 1e-6, `${c.start}-${c.end}`);
+  assert.ok(Math.abs(c.inPoint - 0) < 1e-6 && Math.abs(c.speed - 2) < 1e-6);
 });
 
 console.log(`\n${passed} passed, ${failed} failed.`);

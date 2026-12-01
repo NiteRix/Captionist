@@ -115,6 +115,7 @@
       <div class="field">
         <label class="check"><input type="checkbox" id="splitOnPunctuation" checked><span>Prefer breaking at punctuation</span></label>
         <label class="check"><input type="checkbox" id="avoidWidows" checked><span>Avoid stranding single words</span></label>
+        <label class="check"><input type="checkbox" id="countRepeats" checked><span>Show a repeated word once with a count — “no x3”</span></label>
         <label class="check"><input type="checkbox" id="skipMutedTracks" checked><span>Ignore muted audio tracks</span></label>
       </div>
       <button id="reset-settings" class="btn btn-quiet btn-small">Reset to preset</button>
@@ -132,13 +133,6 @@
           words.</p>
       </div>
 
-      <div class="field">
-        <label class="check"><input type="checkbox" id="denoise" checked><span>Focus on the voice</span></label>
-        <p class="hint">Before the engine listens, steady background — fans, hum, hiss, room
-          tone — is measured from the quiet parts of your timeline and turned down,
-          and everything outside the range a voice uses is filtered off. The voice
-          itself passes through unchanged.</p>
-      </div>
 
       <div class="field">
         <label class="check"><input type="checkbox" id="snapEdges" checked><span>Pin captions to the voice</span></label>
@@ -217,7 +211,6 @@
 <script src="js/common/cep.js"></script>
 <script src="js/common/host.js"></script>
 <script src="js/env.js"></script>
-<script src="js/denoise.js"></script>
 <script src="js/speech.js"></script>
 <script src="js/timeline-audio.js"></script>
 <script src="js/align.js"></script>

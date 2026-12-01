@@ -8,7 +8,7 @@
   #define SourceRoot "..\.."
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.3.1"
 #endif
 
 #define AppName     "Captionist"
@@ -52,7 +52,8 @@ Source: "{tmp}\joiner.int8.onnx"; DestDir: "{app}\models\parakeet-tdt-0.6b-v3"; 
 Source: "{tmp}\tokens.txt"; DestDir: "{app}\models\parakeet-tdt-0.6b-v3"; ExternalSize: 93939; Flags: external skipifsourcedoesntexist ignoreversion
 
 [InstallDelete]
-; Left over from versions that used Whisper.
+; Left over from earlier versions.
+Type: files; Name: "{app}\js\denoise.js"
 Type: files; Name: "{app}\bin\whisper-cli.exe"
 Type: files; Name: "{app}\js\models.js"
 Type: files; Name: "{app}\js\whisper.js"

@@ -4,12 +4,12 @@
  * start and end hand-labelled - CC BY-NC-SA, so it is downloaded for the test,
  * never bundled). The recordings are joined into one 8-minute timeline, each
  * keeping its own room tone, and run through the panel's own pipeline with the
- * real engine: noise reduction, speech map, Parakeet in pieces, the rescue
- * pass, pinning.
+ * real engine: speech map, Parakeet in pieces, the rescue pass, pinning.
  *
  *   node scripts/eval-real-speech.mjs ENGINE_DIR TIMIT_DIR [--noisy] [--check]
  *
- * --noisy adds fan rumble, hum and hiss 10 dB below the voice. --check fails
+ * --noisy adds fan rumble, hum and hiss 10 dB below the voice. The audio goes
+ * to the engine untouched, as in the panel. --check fails
  * the run if accuracy falls below the floor measured when this was written.
  */
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import vm from 'node:vm'; import { createRequire } from 'node:module';
@@ -18,8 +18,8 @@ const [ENGINE, T] = process.argv.slice(2).filter((a) => !a.startsWith('--')).map
 const mode = process.argv.includes('--noisy') ? 'noisy' : 'clean';
 const s = { Math, Number, String, Array, Object, JSON, Date, RegExp, Promise, Error, Float32Array, Float64Array, Uint8Array, Uint16Array, Int16Array, DataView, ArrayBuffer, Buffer, isFinite, isNaN, parseFloat, parseInt, decodeURIComponent, console, setTimeout, clearTimeout, navigator: {}, localStorage: { getItem: () => null }, process, require: createRequire(import.meta.url) };
 s.window = s; vm.createContext(s);
-for (const f of ['env', 'denoise', 'speech', 'timeline-audio', 'align', 'parakeet']) vm.runInContext(fs.readFileSync(path.join(REPO, 'extension/js', f + '.js'), 'utf8'), s);
-const { Denoise, Speech, Align, Parakeet } = s;
+for (const f of ['env', 'speech', 'timeline-audio', 'align', 'parakeet']) vm.runInContext(fs.readFileSync(path.join(REPO, 'extension/js', f + '.js'), 'utf8'), s);
+const { Speech, Align, Parakeet } = s;
 const rate = 16000;
 function wav(p) { const b = fs.readFileSync(p); let o = 12, d; while (o + 8 <= b.length) { const id = b.toString('ascii', o, o + 4), n = b.readUInt32LE(o + 4); if (id === 'data') d = b.subarray(o + 8, o + 8 + n); o += 8 + n + (n & 1); }
   const a = new Float32Array(d.length / 2); for (let i = 0; i < a.length; i++) a[i] = d.readInt16LE(i * 2) / 32768; return a; }
@@ -43,7 +43,7 @@ if (mode === 'noisy') {   // fan rumble + hum + hiss, 10 dB below the speech
   const k = Math.sqrt(rms / clean.length) / Math.sqrt(nr / clean.length) * 10 ** (-10 / 20) * 2;
   for (let i = 0; i < clean.length; i++) audio[i] = clean[i] + noise[i] * k;
 }
-const cleaned = (await Denoise.clean(audio, rate, {})).samples;
+const cleaned = audio;   // the panel sends the timeline as it is
 const speech = Speech.map(cleaned, rate);
 const t0 = Date.now();
 const exe = path.join(ENGINE, 'bin', process.platform === 'win32' ? 'sherpa-onnx-offline.exe' : 'sherpa-onnx-offline');
@@ -78,9 +78,9 @@ for (const [label, ws] of [['Parakeet alone', raw], ['pinned', pinned]]) {
   }
 }
 const wer = D[n][m] / n;
-// Floors: what was measured when this was written (clean 5.2% / 91%, noisy
-// 8.0% / 73%), with room for run-to-run variation.
-const floor = mode === 'clean' ? { wer: 0.08, starts: 0.85 } : { wer: 0.11, starts: 0.65 };
+// Floors: what was measured when this was written (clean 4.7% / 93%, noisy
+// 8.1% / 91%), with room for run-to-run variation.
+const floor = mode === 'clean' ? { wer: 0.07, starts: 0.88 } : { wer: 0.11, starts: 0.84 };
 if (process.argv.includes('--check')) {
   if (wer > floor.wer) { console.error(`FAIL word error rate ${(wer * 100).toFixed(1)}% is above ${(floor.wer * 100).toFixed(0)}%`); process.exit(1); }
   if (metrics.startsWithin2 < floor.starts) { console.error(`FAIL only ${(metrics.startsWithin2 * 100).toFixed(0)}% of caption starts within 2 frames (floor ${(floor.starts * 100).toFixed(0)}%)`); process.exit(1); }

@@ -363,14 +363,15 @@ jobs:
         with:
           name: engine-test-clips
           path: engine-test
-      - name: Install it the way a user would, then transcribe with what it installed
-        # Runs the real setup silently: it must download the model from the
-        # model release, check every hash, and leave a working engine behind.
+      - name: Update over the released version, then reinstall from scratch
+        # The real paths a user takes. Updating from the last release must not
+        # download the model again; the portable installer must keep it too;
+        # a fresh install must download it and check every hash; and the copy
+        # that ends up installed must transcribe.
         shell: pwsh
         run: |
-          $setup = (Get-ChildItem dist\*.exe)[0].FullName
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log' -Wait -PassThru
-          Write-Host "setup exited with $($p.ExitCode)"
+          $ErrorActionPreference = 'Stop'
+          $new = (Get-ChildItem dist\*.exe)[0].FullName
           $app = Join-Path $env:APPDATA 'Adobe\CEP\extensions\com.niterix.captionist'
           $model = Join-Path $app 'models\parakeet-tdt-0.6b-v3'
           $pins = @{
@@ -379,18 +380,51 @@ jobs:
             'joiner.int8.onnx'  = 'cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98'
             'tokens.txt'        = 'd58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d'
           }
-          $bad = $false
-          foreach ($f in $pins.Keys) {
-            $file = Join-Path $model $f
-            if (-not (Test-Path $file)) { Write-Host "MISSING $f"; $bad = $true; continue }
-            $h = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
-            Write-Host ("{0}  {1}" -f $h, $f)
-            if ($h -ne $pins[$f]) { Write-Host "WRONG HASH $f"; $bad = $true }
+          function Install($exe, $log) {
+            $p = Start-Process $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$log" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { Get-Content $log | Select-Object -Last 40; throw "$exe exited with $($p.ExitCode)" }
           }
-          if ($bad -or $p.ExitCode -ne 0) { Get-Content install.log | Select-Object -Last 60; exit 1 }
-          Get-Content install.log | Select-String -Pattern 'Download|download|Already' | Select-Object -Last 15
+          function Check-Model($what) {
+            foreach ($f in $pins.Keys) {
+              $file = Join-Path $model $f
+              if (-not (Test-Path $file)) { throw "$what : $f is missing" }
+              $h = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+              if ($h -ne $pins[$f]) { throw "$what : $f has the wrong hash" }
+            }
+            Write-Host "$what : model complete, every hash matches"
+          }
+          function Stamp { (Get-ChildItem $model | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.LastWriteTimeUtc.Ticks)" }) -join ';' }
+
+          # 1. What a user has today: the last release.
+          $old = Join-Path $env:RUNNER_TEMP 'released-setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/NiteRix/Captionist/releases/download/v0.3.0/Captionist-0.3.0-Setup.exe' -OutFile $old
+          Install $old 'install-released.log'
+          Check-Model 'released v0.3.0'
+          $before = Stamp
+
+          # 2. Update to this build: nothing may be downloaded.
+          Install $new 'install-update.log'
+          $log = Get-Content 'install-update.log' -Raw
+          if ($log -match 'Downloading temporary file') { Get-Content 'install-update.log' | Select-String 'Download'; throw 'The update downloaded the model again' }
+          $kept = ([regex]::Matches($log, 'Already installed')).Count
+          if ($kept -ne 4) { throw "Expected all 4 model files to be recognised as installed, got $kept" }
+          if ((Stamp) -ne $before) { throw 'The update touched the model files' }
+          Check-Model 'after updating'
           node scripts/smoke-engine.mjs $app engine-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 3. The portable installer over the same install keeps it too.
+          cmd /c Install-Windows.bat /silent
+          if ((Stamp) -ne $before) { throw 'The portable installer did not keep the model' }
+          Check-Model 'after the portable installer'
+
+          # 4. Uninstall, then a fresh install downloads it and checks it.
+          $un = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
+          if ($un) { Start-Process $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait }
+          if (Test-Path (Join-Path $model 'encoder.int8.onnx')) { throw 'Uninstalling left the model behind' }
+          Install $new 'install-fresh.log'
+          if (-not ((Get-Content 'install-fresh.log' -Raw) -match 'Downloading temporary file')) { throw 'A fresh install did not download the model' }
+          Check-Model 'fresh install'
       - uses: actions/upload-artifact@v4
         with:
           name: Captionist-windows-setup

@@ -114,7 +114,10 @@ instant.
 
 **Audio.** Every source file on the audio tracks is decoded once, only across
 the span the timeline actually uses, then painted into a single 16 kHz mono
-stream honouring in-points, clip speed and overlap. The engine gets one
+stream honouring in-points, clip speed and overlap. **Nested sequences are
+opened up:** their own audio clips are placed on your timeline through the
+nest's position, trim and speed, nests inside nests included, so dialogue that
+lives in a nest is heard. Muted tracks inside a nest stay muted. The engine gets one
 continuous take, and every timestamp that comes back is already a timeline
 timestamp.
 
@@ -142,25 +145,37 @@ pause before it (starts) or after it (ends):
 
 | | Caption starts within 1 frame | within 2 frames | Caption ends within 1 frame |
 |---|---|---|---|
-| Parakeet alone, clean | 15% | 31% | 32% |
-| **Pinned, clean** | **86%** | **93%** | 58% |
-| Parakeet alone, with fan, hum and hiss 10 dB under the voice | 11% | 23% | 29% |
-| **Pinned, same noise** | **65%** | **75%** | 59% |
+| Parakeet alone, clean | 8% | 23% | 28% |
+| **Pinned, clean** | **85%** | **93%** | 50% |
+| Parakeet alone, with fan, hum and hiss 10 dB under the voice | 9% | 23% | 30% |
+| **Pinned, same noise** | **75%** | **91%** | 36% |
 
-Word error rate on the same audio: 5.2% clean, 8.0% with the noise. Ends
+Word error rate on the same audio: 4.7% clean, 8.1% with the noise. Ends
 look worse than they are: hand labels put the end of a word like "had" after
 its silent closure and tiny release, up to a fifth of a second past the last
 audible sound, while a caption should go when the sound does — and holds
 0.16 s after it anyway. `scripts/eval-real-speech.mjs` reruns all of this,
 and CI runs it on every build with the real Windows engine.
 
-**Nothing goes missing.** Now and then the engine returns nothing for a whole
-sentence in the middle of a piece — two stretches, 21 words, in the 8-minute
-test above. So after the first pass, any stretch where the audio clearly holds
-speech but no word came back is decoded again on its own. On that test the
-word error rate goes from 6.7% without this pass to 5.2% with it.
+Pauses are found by measuring only the band a voice lives in (100 Hz – 4 kHz),
+so fan rumble, hum and hiss do not hide them. That is for measuring only; the
+engine always hears the real audio.
+
+**Nothing goes missing.** The engine sometimes returns nothing for a whole
+sentence. Two things deal with that. Every piece is handed over with a
+quarter second of silence either side — a piece that starts abruptly inside
+noise is the usual trigger. And after the first pass, speech that came back
+with no words is read again on its own: stretches of sound bordered by quiet,
+and, when people are talking in the background and nothing is ever quiet,
+long gaps between words that are mostly sound. With voices 20 dB under the
+speaker that recovers about a third of the words (word errors 56% → 29%).
 
 Mid-phrase word times are left to the engine.
+
+**Repeats.** Every word that was said stays in. A word said several times in a
+row — "no, no, no" — is shown once with a count, **no x3**, spanning all of
+them; untick *Show a repeated word once with a count* in Caption shape to see
+each one written out.
 
 **Shaping.** Words become captions by greedy accumulation with *scored break
 points* — a full stop beats a comma, which beats a long pause, which beats
@@ -168,19 +183,13 @@ simply running out of room. Plus widow control so a single short word is not
 left stranded, and frame snapping so Premiere never sees a part-frame
 boundary.
 
-**Noise.** Before the engine listens, the timeline audio is cleaned up for
-speech. Anything below 80 Hz — rumble, handling noise, mains hum — is filtered
-off, along with hiss above 7.6 kHz. Then the steady background is measured
-from the quietest parts of the timeline and subtracted, frequency by
-frequency, by up to 15 dB. Where the voice is far louder than the room it
-passes through untouched. Measured on real speech with fan rumble, hum and
-hiss added at a 10 dB signal-to-noise ratio, the noise in the pauses drops by
-about 14 dB and the voice comes out 99.5% the same as it went in. Clean audio
-comes back unchanged. It takes about twelve seconds per hour of audio.
-
-Steady noise is what this removes. Music, crosstalk or a dog barking are not
-steady, and are left to the hallucination guard. Switch it off with **Focus on
-the voice** in Accuracy.
+**Noise.** The engine hears your timeline exactly as it is. Earlier
+versions ran a noise-reduction pass first; measured on real speech it made
+recognition worse as often as better (wind at 10 dB: 15.6% word errors without
+it, 22.4% with it), so it is gone. Parakeet copes with steady noise on its own.
+Other people talking over the speaker is the hard case: under background
+voices the engine sometimes returns nothing for a whole stretch, so those
+stretches are re-read — see below.
 
 **Insertion.** Captions go into the sequence as a native caption track: real
 text, editable and styled in Premiere like any other captions. **Save .srt**

@@ -99,7 +99,7 @@ const stub = ({ sequence, tmp }) => {
         return;
       }
       const answers = {
-        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.3.0', log: [] },
+        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.3.1', log: [] },
         getSequenceInfo: { ...sequence, log: [] },
         importSubtitles: { ok: true, imported: true, attached: true, log: [] }
       };
@@ -236,7 +236,7 @@ console.log('4-pop-card.png');
 const first = Math.round(starts[0][0] * 30), rest = premiere.captionBox(first + 20);
 console.log('  rendered scale, frames 0-3:', [0, 1, 2, 3].map((k) => Math.round(100 * premiere.captionBox(first + k).w / rest.w) + '%').join(' '));
 
-// 5 - accuracy: the voice focus, vocabulary and the hallucination guard.
+// 5 - accuracy: vocabulary, pinning captions to the voice, the hallucination guard.
 await page.evaluate(() => {
   document.getElementById('pop-card').open = false;
   document.getElementById('accuracy-card').open = true;

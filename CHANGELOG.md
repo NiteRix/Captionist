@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.3.1
+
+**Nested sequences are heard.** Audio inside a nested sequence was skipped,
+because a nest has no file of its own. A timeline whose dialogue lives in a
+nest - with a noise bed or room tone as a plain clip - transcribed only the
+noise and said "No speech was found". Nests are now opened up: their own audio
+clips are placed on the timeline through the nest's position, trim and speed,
+nests inside nests included. Muted tracks inside a nest stay muted.
+
+**Noise reduction is gone.** Measured on real speech it made recognition
+worse as often as better (wind 10 dB under the voice: 15.6% word errors
+without it, 22.4% with it). The engine now hears the timeline as it is.
+Pinning captions to the voice no longer needed it either: pauses are found by
+measuring only the 100 Hz - 4 kHz band a voice lives in, which in noise pins
+75% of caption starts within one frame of the voice, up from 65%.
+
+**Fewer lost sentences.** Each piece goes to the engine with a quarter second
+of silence either side - a piece starting abruptly inside noise was the usual
+cause of the engine returning nothing. And speech that comes back with no
+words is re-read when people talk in the background too, found as a long gap
+between words that is mostly sound. Clean real speech: 4.7% word errors (was
+5.2%). Voices 20 dB under the speaker: 29% (was 56%).
+
+**Repeated words stay in.** "no no no" was cut down to one "no" by a rule
+written for Whisper, which used to get stuck repeating itself. Parakeet does
+not, so every repeat is kept and shown once with a count - **no x3** - spanning
+all of them. Caption shape > *Show a repeated word once with a count* turns
+that off to write each one out.
+
+**Updates keep the speech model.** The Setup.exe already skipped model files
+that were installed and complete; this is now tested on every build by
+installing the last release and then the new one, and failing if anything is
+downloaded. The portable installers no longer delete the model when they
+replace the panel.
+
 ## 0.3.0
 
 A new speech engine, a small setup that fetches it, and captions that start

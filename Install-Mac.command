@@ -52,12 +52,25 @@ echo "  Installing to:"
 echo "    $DEST"
 echo
 
+# The speech model (640 MB) is kept across updates: set it aside, replace
+# everything else, put it back.
+KEEP="$DEST-model-keep"
+if [ -d "$DEST/models" ]; then
+  rm -rf "$KEEP"
+  mv "$DEST/models" "$KEEP"
+fi
 rm -rf "$DEST"
 mkdir -p "$DEST"
 if ! cp -R "$SRC/." "$DEST/"; then
   echo "  [X] Copy failed."
+  [ -d "$KEEP" ] && [ ! -d "$DEST/models" ] && mv "$KEEP" "$DEST/models"
   [ "$SILENT" = "0" ] && read -r -p "  Press return to close." _
   exit 1
+fi
+if [ -d "$KEEP" ]; then
+  rm -rf "$DEST/models"
+  mv "$KEEP" "$DEST/models"
+  echo "  [ok] Kept the speech model you already had - nothing to download again."
 fi
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 echo "  [ok] Panel files copied."

@@ -63,12 +63,41 @@
     return clamp(percentile(voiced, 0.95) - 26, -60, -18);
   }
 
+  /** One second-order section (RBJ cookbook), in place. */
+  function biquad(x, rate, type, freq, q) {
+    var w = 2 * Math.PI * freq / rate, cw = Math.cos(w), al = Math.sin(w) / (2 * q);
+    var b0, b1, b2, a0 = 1 + al, a1 = -2 * cw, a2 = 1 - al;
+    if (type === 'high') { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; }
+    else { b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = (1 - cw) / 2; }
+    b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
+    var x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (var i = 0; i < x.length; i++) {
+      var v = x[i], y = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = v; y2 = y1; y1 = y; x[i] = y;
+    }
+    return x;
+  }
+
+  /**
+   * The part of the sound a voice lives in: 100 Hz - 4 kHz. Fan rumble,
+   * mains hum and hiss carry most of their energy outside it, so measured
+   * through this the pauses between words stand out from the room even in a
+   * noisy shot. Used only for measuring - the engine hears the real audio.
+   */
+  function speechBand(samples, rate) {
+    var y = new Float32Array(samples);
+    biquad(y, rate, 'high', 100, 0.5412);
+    biquad(y, rate, 'high', 100, 1.3066);
+    biquad(y, rate, 'low', Math.min(4000, rate * 0.45), 0.7071);
+    return y;
+  }
+
   /**
    * samples - Float32Array of the mixed timeline
    * returns { db, hop, threshold, duration }
    */
   function map(samples, rate, thresholdDb) {
-    var db = envelope(samples, rate);
+    var db = envelope(speechBand(samples, rate), rate);
     var threshold = (typeof thresholdDb === 'number') ? thresholdDb : autoThreshold(db);
     return {
       db: db,
@@ -117,6 +146,7 @@
     autoThreshold: autoThreshold,
     quietFraction: quietFraction,
     peakDb: peakDb,
+    speechBand: speechBand,
     HOP: HOP,
     FLOOR_DB: FLOOR_DB
   };

@@ -200,5 +200,39 @@
     return out;
   }
 
-  global.Align = { words: words, snap: snap, decodeBytes: decodeBytes, DEFAULTS: DEFAULTS };
+  /**
+   * "no no no" -> one word, "no x3", spanning all three.
+   *
+   * Repeats are real speech and stay in, but three identical words in a row
+   * waste a short caption, so they are shown once with a count. Only the
+   * same word straight after itself (ignoring case and punctuation) with no
+   * real pause between - a "no." then a second "no" two seconds later are
+   * two answers, not a repeat. The space before the count is a no-break
+   * space, so a caption never wraps between a word and its count.
+   */
+  function countRepeats(list, settings) {
+    var maxGap = (settings && settings.maxGap !== undefined) ? settings.maxGap : 0.6;
+    var key = function (t) { return String(t).toLowerCase().replace(/[^\w\u00c0-\uffff']+/g, ''); };
+    var out = [], i = 0;
+    while (i < list.length) {
+      var j = i + 1, k = key(list[i].text);
+      while (k && j < list.length && key(list[j].text) === k && list[j].start - list[j - 1].end <= maxGap) { j++; }
+      var n = j - i;
+      if (n === 1) { out.push(list[i]); i++; continue; }
+      var first = list[i], last = list[j - 1], c = {}, prop;
+      for (prop in first) { if (first.hasOwnProperty(prop)) { c[prop] = first[prop]; } }
+      var bare = String(first.text).replace(/[.,!?;:\u2026"')\]]+$/, '');
+      var tail = (String(last.text).match(/[.,!?;:\u2026"')\]]+$/) || [''])[0];
+      c.text = bare + '\u00a0x' + n + tail;
+      c.end = last.end;
+      c.repeats = n;
+      c.snappedEnd = last.snappedEnd;
+      for (var m = i; m < j; m++) { if (list[m].confidence < c.confidence) { c.confidence = list[m].confidence; } }
+      out.push(c);
+      i = j;
+    }
+    return out;
+  }
+
+  global.Align = { words: words, snap: snap, countRepeats: countRepeats, decodeBytes: decodeBytes, DEFAULTS: DEFAULTS };
 }(window));

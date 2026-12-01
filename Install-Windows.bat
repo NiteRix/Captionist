@@ -49,6 +49,13 @@ echo  Installing to:
 echo    %DEST%
 echo.
 
+rem The speech model (640 MB) is kept across updates: set it aside, replace
+rem everything else, put it back.
+set "KEEP=%DEST%-model-keep"
+if exist "%DEST%\models" (
+  if exist "%KEEP%" rd /s /q "%KEEP%" 2>nul
+  move "%DEST%\models" "%KEEP%" >nul
+)
 if exist "%DEST%" (
   rd /s /q "%DEST%" 2>nul
 )
@@ -56,7 +63,13 @@ mkdir "%DEST%" 2>nul
 xcopy "%SRC%\*" "%DEST%\" /e /i /q /y >nul
 if errorlevel 1 (
   echo  [X] Copy failed. Close Premiere Pro and run this again.
+  if exist "%KEEP%" if not exist "%DEST%\models" move "%KEEP%" "%DEST%\models" >nul
   goto :fail
+)
+if exist "%KEEP%" (
+  if exist "%DEST%\models" rd /s /q "%DEST%\models" 2>nul
+  move "%KEEP%" "%DEST%\models" >nul
+  echo  [ok] Kept the speech model you already had - nothing to download again.
 )
 echo  [ok] Panel files copied.
 

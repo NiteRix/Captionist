@@ -9,7 +9,7 @@
   var RANGES = ['maxWords', 'maxCharsPerLine', 'maxLines', 'maxDuration', 'gapSplit',
                 'maxCps', 'leadOut', 'lowConfidence', 'popFrames'];
   var CHECKS = ['splitOnPunctuation', 'avoidWidows', 'skipMutedTracks', 'attach',
-                'denoise', 'dropHallucinations', 'snapEdges'];
+                'dropHallucinations', 'snapEdges', 'countRepeats'];
 
   var DEFAULTS = {
     style: 'long',
@@ -25,9 +25,9 @@
     maxCps: 17,
     leadOut: 0.16,
     lowConfidence: 0.6,
-    denoise: true,
     dropHallucinations: true,
     snapEdges: true,
+    countRepeats: true,
     splitOnPunctuation: true,
     avoidWidows: true,
     popFrames: 2.5
@@ -234,6 +234,7 @@
       $('sequence-name').title = info.name + ' — ' + fmtTime(info.duration) +
                                  ' @ ' + info.fps.toFixed(2) + ' fps';
       info.warnings.forEach(function (w) { logLine('Note: ' + w); });
+      global.Host.drainLog().forEach(logLine);      // e.g. nested sequences opened up
       if (!quiet) {
         status('Ready. ' + fmtTime(info.duration) + ' of timeline, ' +
                info.audioTracks.length + ' audio track(s).');
@@ -275,7 +276,10 @@
     if (!words || !words.length) { return; }
     if (!confirmDiscardEdits()) { settingsToUi(); return; }
     originalCues = {};
-    cues = global.Chunker.build(words, chunkSettings());
+    // Repeats are counted at shaping time, so the switch takes effect at once
+    // and the transcript underneath keeps every word as it was heard.
+    var shaped = settings.countRepeats ? global.Align.countRepeats(words) : words;
+    cues = global.Chunker.build(shaped, chunkSettings());
     if (sequenceInfo) { cues = global.Chunker.snapToFrames(cues, sequenceInfo.fps); }
     showResult();
   }
@@ -586,7 +590,6 @@
         ffmpeg: tools.ffmpeg,
         skipMutedTracks: settings.skipMutedTracks,
         tracks: 'all',
-        denoise: settings.denoise,
         keepSamples: true,
         isCancelled: isCancelled
       }, function (f, msg) { progress(f * 0.25, msg); });
@@ -597,9 +600,6 @@
         logLine('Could not decode ' + f.path.replace(/^.*[\\\/]/, '') + ': ' + f.error);
       });
       logLine('Audio ready: ' + fmtTime(audio.duration) + ' at ' + audio.rate + ' Hz.');
-      if (audio.denoised) {
-        logLine('Background noise measured at ' + audio.noiseDb.toFixed(0) + ' dB and turned down before transcribing.');
-      }
       if (speech) {
         logLine('Speech floor measured at ' + speech.threshold.toFixed(1) + ' dBFS.');
       }
@@ -647,8 +647,10 @@
        * here rather than on the finished cues means a dropped hallucination
        * cannot leave a hole in the middle of a real sentence.
        */
+      // No loop collapsing: that guarded against Whisper repeating itself,
+      // and with Parakeet a repeat is something somebody actually said.
       var guarded = global.Guard.clean(result.words,
-        settings.dropHallucinations ? speech : null, {});
+        settings.dropHallucinations ? speech : null, { loops: false });
       words = guarded.words;
       droppedCount = guarded.removed.length;
       guarded.removed.forEach(function (r) {
@@ -878,7 +880,7 @@
         else { rechunkSoon(); }
       });
     });
-    var SHAPE = { splitOnPunctuation: 1, avoidWidows: 1 };
+    var SHAPE = { splitOnPunctuation: 1, avoidWidows: 1, countRepeats: 1 };
     CHECKS.forEach(function (k) {
       $(k).addEventListener('change', function () {
         uiToSettings();

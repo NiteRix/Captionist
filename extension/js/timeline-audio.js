@@ -178,42 +178,23 @@
       }
 
       /*
-       * Take the room out before Whisper hears it. Steady background - fans,
-       * hum, hiss - is measured from the quietest parts of the timeline and
-       * subtracted, and everything outside the range a voice uses is filtered
-       * off. See denoise.js.
+       * The engine hears the timeline exactly as it is. A noise-reduction
+       * pass used to sit here; measured on real speech it made recognition
+       * worse as often as better, so it is gone.
+       *
+       * The speech map is measured while the audio is still in memory. It is
+       * what pins captions to the voice and what finds speech that came back
+       * with no words.
        */
-      var cleaning = (opts.denoise !== false && global.Denoise)
-        ? global.Denoise.clean(mix, RATE, {
-            isCancelled: cancelled,
-            onProgress: function (f) {
-              if (onProgress) { onProgress(1, 'Removing background noise  ' + Math.round(f * 100) + '%'); }
-            }
-          })
-        : Promise.resolve({ samples: mix, profiled: false });
+      var speech = null;
+      if (opts.speechMap !== false && global.Speech) {
+        try { speech = global.Speech.map(mix, RATE); }
+        catch (e) { speech = null; }
+      }
 
-      return cleaning.then(function (cleaned) {
-        var voice = cleaned.samples;
-        var wav = Env.tempFile('.wav');
-        writeWav(wav, voice, RATE);
-
-        /*
-         * Measure where the speech is while the audio is still in memory, on
-         * the cleaned version, where the gap between voice and room is wider.
-         * It is the only independent check on whether whisper actually heard
-         * what it says it heard.
-         */
-        var speech = null;
-        if (opts.speechMap !== false && global.Speech) {
-          try { speech = global.Speech.map(voice, RATE); }
-          catch (e) { speech = null; }
-        }
-
-        return { path: wav, duration: duration, rate: RATE, speech: speech,
-                 samples: opts.keepSamples ? voice : null,
-                 denoised: !!cleaned.profiled, noiseDb: cleaned.noiseDb,
-                 skippedClips: skipped, failures: failures };
-      });
+      return { path: null, duration: duration, rate: RATE, speech: speech,
+               samples: opts.keepSamples ? mix : null,
+               skippedClips: skipped, failures: failures };
     });
   }
 

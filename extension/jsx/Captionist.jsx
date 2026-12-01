@@ -76,7 +76,7 @@ $.captionist = (function () {
             app: String(app.version),
             hasSequence: !!seq,
             sequenceName: seq ? String(seq.name) : '',
-            scriptVersion: '0.3.0'
+            scriptVersion: '0.3.1'
         });
     }
 
@@ -110,6 +110,69 @@ $.captionist = (function () {
             }
         } catch (e2) {}
         return rec;
+    }
+
+    /** The Sequence a nested clip stands for, or null for anything else. */
+    function sequenceOf(projectItem) {
+        try {
+            if (!projectItem || typeof projectItem.isSequence !== 'function' || !projectItem.isSequence()) {
+                return null;
+            }
+            var all = app.project.sequences;
+            var n = (all.numSequences !== undefined) ? all.numSequences : all.length;
+            for (var i = 0; i < n; i++) {
+                try {
+                    if (all[i].projectItem && all[i].projectItem.nodeId === projectItem.nodeId) { return all[i]; }
+                } catch (e) {}
+            }
+        } catch (e2) {}
+        return null;
+    }
+
+    /**
+     * A nested sequence has no file of its own, so its audio would be
+     * skipped and a timeline whose dialogue lives in a nest would come back
+     * with "no speech". Instead, the nest's own audio clips are mapped onto
+     * this timeline - through the nest clip's position, its in-point inside
+     * the nest and its speed - and nests inside nests are followed too.
+     *
+     * outer: the nest clip as describeClip() sees it, in parent time.
+     */
+    function expandNest(seq, outer, depth, out) {
+        var lo = outer.inPoint, hi = outer.inPoint + (outer.end - outer.start) * outer.speed;
+        var nt = 0, t, c;
+        try { nt = seq.audioTracks.numTracks; } catch (e) { nt = 0; }
+        for (t = 0; t < nt; t++) {
+            var track = seq.audioTracks[t];
+            if (safeCall(track, 'isMuted') === true) { continue; }
+            var cn = 0;
+            try { cn = track.clips.numItems; } catch (e1) { cn = 0; }
+            for (c = 0; c < cn; c++) {
+                var clip = track.clips[c];
+                if (!clip) { continue; }
+                var d = describeClip(clip, outer.track, outer.index);
+                var a = Math.max(d.start, lo), b = Math.min(d.end, hi);
+                if (b <= a) { continue; }
+                var m = {
+                    track: outer.track,
+                    index: outer.index,
+                    name: outer.name + ' > ' + d.name,
+                    start: outer.start + (a - lo) / outer.speed,
+                    end: outer.start + (b - lo) / outer.speed,
+                    inPoint: d.inPoint + (a - d.start) * d.speed,
+                    outPoint: d.inPoint + (b - d.start) * d.speed,
+                    speed: d.speed * outer.speed,
+                    disabled: d.disabled || outer.disabled,
+                    mediaPath: d.mediaPath,
+                    nested: depth
+                };
+                if (!m.mediaPath) {
+                    var inner = depth < 6 ? sequenceOf(clip.projectItem) : null;
+                    if (inner) { expandNest(inner, m, depth + 1, out); continue; }
+                }
+                out.push(m);
+            }
+        }
     }
 
     function getSequenceInfo() {
@@ -150,7 +213,7 @@ $.captionist = (function () {
 
         var n = 0;
         try { n = seq.audioTracks.numTracks; } catch (e3) { n = 0; }
-        var total = 0, withMedia = 0, t, c;
+        var total = 0, withMedia = 0, nests = 0, t, c;
 
         for (t = 0; t < n; t++) {
             var track = seq.audioTracks[t];
@@ -165,9 +228,19 @@ $.captionist = (function () {
                     var clip = track.clips[c];
                     if (!clip) { continue; }
                     var d = describeClip(clip, t, c);
-                    rec.clips.push(d);
-                    total++;
-                    if (d.mediaPath) { withMedia++; }
+                    var nest = d.mediaPath ? null : sequenceOf(clip.projectItem);
+                    var parts = [d];
+                    if (nest) {
+                        parts = [];
+                        expandNest(nest, d, 1, parts);
+                        nests++;
+                        note('Nested sequence "' + d.name + '": ' + parts.length + ' audio clip(s) inside.');
+                    }
+                    for (var p = 0; p < parts.length; p++) {
+                        rec.clips.push(parts[p]);
+                        total++;
+                        if (parts[p].mediaPath) { withMedia++; }
+                    }
                 } catch (e7) {
                     note('Skipped audio clip ' + t + '/' + c + ': ' + e7);
                 }
@@ -178,8 +251,8 @@ $.captionist = (function () {
         if (total === 0) {
             info.warnings.push('This sequence has no audio clips, so there is nothing to transcribe.');
         } else if (withMedia === 0) {
-            info.warnings.push('None of the audio clips resolve to a file on disk (merged clips, ' +
-                               'nested sequences or offline media).');
+            info.warnings.push('None of the audio clips resolve to a file on disk (merged clips ' +
+                               'or offline media).');
         } else if (withMedia < total) {
             info.warnings.push((total - withMedia) + ' of ' + total +
                                ' audio clips have no file on disk and were skipped.');
