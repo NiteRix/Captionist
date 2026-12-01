@@ -786,21 +786,12 @@ test('the guard call in the panel keeps a word said five times', () => {
   assert.ok(/loops: false/.test(readFileSync('extension/js/main.js', 'utf8')), 'main.js passes loops: false');
 });
 
-test('repeated words stay in, shown once with a count', () => {
-  const w = (text, start, end) => ({ text, start, end, confidence: 0.9 });
-  const out = plain(E.Align.countRepeats([
-    w('No,', 1.0, 1.2), w('no,', 1.3, 1.5), w('no.', 1.6, 1.9),
-    w('I', 2.2, 2.3), w('said', 2.3, 2.6), w('no.', 2.7, 3.0),
-    w('No.', 4.5, 4.8),                      // a second answer after a real pause
-    w('very', 5.0, 5.2), w('Very', 5.25, 5.5), w('good', 5.5, 5.8)
-  ]));
-  assert.deepEqual(out.map((x) => x.text), ['No x3.', 'I', 'said', 'no.', 'No.', 'very x2', 'good']);
-  assert.equal(out[0].start, 1.0);
-  assert.equal(out[0].end, 1.9, 'the counted word spans every repeat');
-  assert.equal(out[0].repeats, 3);
-  // Through the real chunker: the count stays on the word, never wraps away from it.
-  const cues = plain(Chunker.build(out, { preset: 'short' }));
-  assert.ok(cues.some((c) => c.text.includes('No x3.')), JSON.stringify(cues.map((c) => c.text)));
+test('repeated words go into the captions exactly as they were said', () => {
+  const said = ['No,', 'no,', 'no,', 'no.', 'I', 'said', 'no.'].map((t, i) => ({ text: t, start: i * 0.3, end: i * 0.3 + 0.25, confidence: 1 }));
+  const kept = Guard.clean(said, null, { loops: false }).words;
+  const text = plain(Chunker.build(kept, { preset: 'long' })).map((c) => c.text).join(' ').replace(/\s+/g, ' ');
+  assert.equal(text, 'No, no, no, no. I said no.');
+  assert.ok(!/x\d/.test(readFileSync('extension/js/main.js', 'utf8').match(/function rechunk[\s\S]*?\n  }/)[0]), 'nothing rewrites words when shaping');
 });
 
 test('pauses are found in a noisy stretch between quiet ones', () => {

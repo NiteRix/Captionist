@@ -99,7 +99,7 @@ const stub = ({ sequence, tmp }) => {
         return;
       }
       const answers = {
-        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.3.1', log: [] },
+        ping: { ok: true, app: '25.3.0', hasSequence: true, scriptVersion: '0.3.2', log: [] },
         getSequenceInfo: { ...sequence, log: [] },
         importSubtitles: { ok: true, imported: true, attached: true, log: [] }
       };

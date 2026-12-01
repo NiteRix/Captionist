@@ -172,10 +172,8 @@ speaker that recovers about a third of the words (word errors 56% → 29%).
 
 Mid-phrase word times are left to the engine.
 
-**Repeats.** Every word that was said stays in. A word said several times in a
-row — "no, no, no" — is shown once with a count, **no x3**, spanning all of
-them; untick *Show a repeated word once with a count* in Caption shape to see
-each one written out.
+**Repeats.** Every word that was said goes into the captions as it was
+said — "no, no, no" stays three words. Nothing is merged or rewritten.
 
 **Shaping.** Words become captions by greedy accumulation with *scored break
 points* — a full stop beats a comma, which beats a long pause, which beats

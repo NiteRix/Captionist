@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2
+
+**The repeat counter is gone.** 0.3.1 merged a word said several times in a
+row into one word with a count ("no x4"), joined with a no-break space. In the
+sequence that read as words going missing and others coming out altered.
+Every word now goes into the captions exactly as it was said, and nothing in
+the shaping step rewrites a word.
+
 ## 0.3.1
 
 **Nested sequences are heard.** Audio inside a nested sequence was skipped,
@@ -25,9 +33,8 @@ between words that is mostly sound. Clean real speech: 4.7% word errors (was
 
 **Repeated words stay in.** "no no no" was cut down to one "no" by a rule
 written for Whisper, which used to get stuck repeating itself. Parakeet does
-not, so every repeat is kept and shown once with a count - **no x3** - spanning
-all of them. Caption shape > *Show a repeated word once with a count* turns
-that off to write each one out.
+not, so every repeat is kept. (0.3.1 also showed repeats once with a count;
+0.3.2 removes that.)
 
 **Updates keep the speech model.** The Setup.exe already skipped model files
 that were installed and complete; this is now tested on every build by

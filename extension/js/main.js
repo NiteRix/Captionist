@@ -9,7 +9,7 @@
   var RANGES = ['maxWords', 'maxCharsPerLine', 'maxLines', 'maxDuration', 'gapSplit',
                 'maxCps', 'leadOut', 'lowConfidence', 'popFrames'];
   var CHECKS = ['splitOnPunctuation', 'avoidWidows', 'skipMutedTracks', 'attach',
-                'dropHallucinations', 'snapEdges', 'countRepeats'];
+                'dropHallucinations', 'snapEdges'];
 
   var DEFAULTS = {
     style: 'long',
@@ -27,7 +27,6 @@
     lowConfidence: 0.6,
     dropHallucinations: true,
     snapEdges: true,
-    countRepeats: true,
     splitOnPunctuation: true,
     avoidWidows: true,
     popFrames: 2.5
@@ -276,10 +275,7 @@
     if (!words || !words.length) { return; }
     if (!confirmDiscardEdits()) { settingsToUi(); return; }
     originalCues = {};
-    // Repeats are counted at shaping time, so the switch takes effect at once
-    // and the transcript underneath keeps every word as it was heard.
-    var shaped = settings.countRepeats ? global.Align.countRepeats(words) : words;
-    cues = global.Chunker.build(shaped, chunkSettings());
+    cues = global.Chunker.build(words, chunkSettings());
     if (sequenceInfo) { cues = global.Chunker.snapToFrames(cues, sequenceInfo.fps); }
     showResult();
   }
@@ -880,7 +876,7 @@
         else { rechunkSoon(); }
       });
     });
-    var SHAPE = { splitOnPunctuation: 1, avoidWidows: 1, countRepeats: 1 };
+    var SHAPE = { splitOnPunctuation: 1, avoidWidows: 1 };
     CHECKS.forEach(function (k) {
       $(k).addEventListener('change', function () {
         uiToSettings();
