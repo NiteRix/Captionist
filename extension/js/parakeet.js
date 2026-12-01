@@ -461,9 +461,21 @@
                               batch.length + ' pieces. See Details for its output.');
             }
             results.forEach(function (r, i) {
-              // Times come back measured from the start of the padding.
+              // Times come back measured from the start of the padding, and
+              // the model may put the edge of a word in the padding itself:
+              // keep every word inside the audio the piece really covers.
               var a = Math.floor(batch[i].start * rate) / rate;
-              onPiece(batch[i], global.Align.words(r, a - pad));
+              var lo = batch[i].start, hi = batch[i].end;
+              var ws = global.Align.words(r, a - pad);
+              ws.forEach(function (w) {
+                w.heardStart = w.start;               // as the engine placed it, for de-duplicating
+                w.heardEnd = w.end;
+                if (w.start < lo) { w.start = lo; }
+                if (w.end > hi) { w.end = hi; }
+                if (w.end < w.start + 0.02) { w.end = Math.min(hi, w.start + 0.02); }
+                if (w.end <= w.start) { w.start = Math.max(lo, w.end - 0.02); }
+              });
+              onPiece(batch[i], ws);
             });
           }, function (err) {
             names.forEach(function (n) { Env.remove(node.path.join(dir, n)); });
@@ -492,10 +504,14 @@
         // Keep what lands in the speech that was missed, nothing that would
         // overlap a word already there.
         ws.forEach(function (w) {
-          var mid = (w.start + w.end) / 2;
+          // Judged where the engine heard it, before it was kept inside the
+          // piece: a neighbour's edge reaching into the stretch is not new.
+          var hs = w.heardStart !== undefined ? w.heardStart : w.start;
+          var he = w.heardEnd !== undefined ? w.heardEnd : w.end;
+          var mid = (hs + he) / 2;
           if (mid < span.speechStart - 0.15 || mid > span.speechEnd + 0.15) { return; }
           for (var i = 0; i < words.length; i++) {
-            if (words[i].end > w.start && words[i].start < w.end) { return; }
+            if (words[i].end > hs && words[i].start < he) { return; }
           }
           words.push(w);
           rescuedWords++;

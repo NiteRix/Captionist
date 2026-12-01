@@ -63,6 +63,8 @@ const model = Parakeet.findModel(root);
 if (!fs.existsSync(exe)) fail('no engine at ' + exe);
 if (!model) fail('model files missing under ' + root);
 
+const tmpBefore = new Set(fs.readdirSync(os.tmpdir()));
+
 async function run(samples, rate, groupSeconds, threads) {
   const speech = Speech.map(samples, rate);
   const t0 = Date.now();
@@ -124,6 +126,6 @@ for (const threads of [Math.max(1, os.cpus().length - 1), 1]) {
   if (worst > 0.05) fail('a piece landed at the wrong time');
 }
 if (failed) fail('words were lost or changed in the long timeline (above)');
-const left = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('captionist-parakeet-'));
+const left = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('captionist-parakeet-') && !tmpBefore.has(n));
 if (left.length) fail('temporary pieces were left behind: ' + left.join(', '));
 console.log('engine smoke test passed');
