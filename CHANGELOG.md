@@ -2,6 +2,16 @@
 
 ## 0.3.2
 
+**Captions follow the sentence.** Captions were filled word by word and cut
+at any short pause, so a sentence could end up scattered - "close that I" |
+"saw". Each stretch of speech is now cut as a whole: the fewest, fullest
+captions that fit your limits, cut at full stops, then commas, then real
+pauses, never stranding a single word, never ending a caption on a word like
+"I", "the" or "to", and never splitting "no, no, no". A breath in the middle of
+a sentence no longer splits it. On 8 minutes of real speech in Short form:
+single stranded words 58 -> 33, captions ending on "I/the/to..." 121 -> 47.
+Long form now keeps whole sentences together.
+
 **The repeat counter is gone.** 0.3.1 merged a word said several times in a
 row into one word with a count ("no x4"), joined with a no-break space. In the
 sequence that read as words going missing and others coming out altered.

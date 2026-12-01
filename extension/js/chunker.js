@@ -48,6 +48,9 @@
   };
 
   var SENTENCE_END = /[.!?…]["')\]]?$/;
+  // Words a caption should not end on: they lean into the next word, so a
+  // cut after them splits a phrase ("I | saw", "the | car").
+  var LEANS_ON = /^(a|an|the|to|of|and|but|or|nor|if|i|i'm|i'll|i've|i'd|my|your|his|her|our|their|its|in|on|at|for|with|from|by|as|not|very|than|because|into|onto|about)$/i;
   var CLAUSE_END = /[,;:—-]["')\]]?$/;
 
   function charCount(words) {
@@ -122,34 +125,77 @@
 
     if (!words || !words.length) { return []; }
 
-    var cues = [], current = [], i;
-
+    /*
+     * A long silence always ends a caption. Between those, each stretch of
+     * speech is split as a whole rather than filled greedily: of every way to
+     * cut it into captions that fit the limits, take the one with the fewest,
+     * fullest captions, cut where speech cuts - a full stop, a comma, a pause
+     * - and never leaving one word stranded or a caption ending on a word
+     * that leans into the next ("close that I | saw").
+     */
+    var hardGap = Math.max(1.0, (opts.gapSplit || 0.4) * 3);
+    var cues = [], phrase = [], i;
     for (i = 0; i < words.length; i++) {
-      var w = words[i];
-      var next = words[i + 1];
-
-      if (current.length && exceeds(current, w, opts)) {
-        cues.push(current);
-        current = [w];
-      } else {
-        current.push(w);
-      }
-
-      if (!current.length) { continue; }
-
-      // A strong natural break ends the cue even with room to spare, as long
-      // as the cue is not so short it would flash past.
-      var score = breakScore(w, next, opts);
-      var spanned = w.end - current[0].start;
-      if (next && score >= 30 && spanned >= opts.minDuration * 0.6) {
-        cues.push(current);
-        current = [];
+      phrase.push(words[i]);
+      var nx = words[i + 1];
+      if (!nx || nx.start - words[i].end >= hardGap) {
+        cues = cues.concat(splitPhrase(phrase, opts));
+        phrase = [];
       }
     }
-    if (current.length) { cues.push(current); }
 
     if (opts.avoidWidows) { cues = unwidow(cues, opts); }
     return finish(cues, opts);
+  }
+
+  /** What it costs to show words[i..j) of a phrase as one caption. */
+  function cueCost(ws, i, j, opts) {
+    var cue = ws.slice(i, j);
+    if (cue.length > 1) {
+      var head = cue.slice(0, -1);
+      if (exceeds(head, cue[cue.length - 1], opts)) { return Infinity; }
+    }
+    var n = j - i, cost = 10;                          // every caption costs something
+    var room = opts.maxCharsPerLine * opts.maxLines;
+    cost += (1 - Math.min(1, charCount(cue) / room)) * 6;          // prefer full captions
+    if (n === 1 && ws.length > 1) { cost += 25; }                   // a stranded word
+    if (j < ws.length) {
+      var last = ws[j - 1], next = ws[j], text = last.text;
+      var gap = next.start - last.end;
+      var bare = text.replace(/["'\u2019)\]]+$/, '').replace(/^["'(\[]+/, '');
+      var punct = opts.splitOnPunctuation && (SENTENCE_END.test(text) || CLAUSE_END.test(text));
+      if (opts.splitOnPunctuation && SENTENCE_END.test(text)) { cost -= 30; }
+      else if (opts.splitOnPunctuation && CLAUSE_END.test(text)) { cost -= 15; }
+      // A pause where the sentence carries on is a breath, not a break: it
+      // counts for much less than a full stop or a comma does.
+      if (gap >= opts.gapSplit) { cost -= punct ? 12 + Math.min(10, gap * 10) : 4 + Math.min(6, gap * 5); }
+      else if (gap > 0) { cost -= gap * (punct ? 20 : 5); }
+      if (LEANS_ON.test(bare) && !/[.,!?;:…—-]$/.test(text)) { cost += 18; }
+      // "no, no, no" is one thing said three times: keep it on one caption.
+      var key = function (t) { return String(t).toLowerCase().replace(/[^\w\u00c0-\uffff']+/g, ''); };
+      if (key(text) && key(text) === key(next.text)) { cost += 20; }
+      // A caption that would flash past is worth keeping together.
+      if (last.end - ws[i].start < opts.minDuration * 0.6) { cost += 10; }
+    }
+    return cost;
+  }
+
+  /** The cheapest way to cut one stretch of speech into captions. */
+  function splitPhrase(ws, opts) {
+    var n = ws.length, best = [0], from = [0], j, i;
+    for (j = 1; j <= n; j++) {
+      best[j] = Infinity; from[j] = j - 1;
+      for (i = j - 1; i >= 0; i--) {
+        var c = cueCost(ws, i, j, opts);
+        if (c === Infinity) {
+          if (i === j - 1) { c = 50; } else { break; }  // one word too long for the limits still goes in
+        }
+        if (best[i] + c < best[j]) { best[j] = best[i] + c; from[j] = i; }
+      }
+    }
+    var out = [];
+    for (j = n; j > 0; j = from[j]) { out.unshift(ws.slice(from[j], j)); }
+    return out;
   }
 
   /**

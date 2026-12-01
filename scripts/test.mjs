@@ -112,6 +112,21 @@ test('a long pause breaks the cue', () => {
   assert.ok(cues[0].end <= cues[1].start, 'cues never overlap');
 });
 
+test('captions follow the sentence instead of scattering it', () => {
+  // From a real report: "close that I" | "saw" | "I'm not going" | "crazy no x3".
+  const w = (t, a, b) => ({ text: t, start: a, end: b, confidence: 0.95 });
+  const words = [w('close', 9.0, 9.25), w('that', 9.25, 9.4), w('I', 9.42, 9.5), w('saw.', 9.7, 10.0),
+    w("I'm", 11.2, 11.35), w('not', 11.35, 11.5), w('going', 11.5, 11.68), w('crazy,', 11.7, 12.1),
+    w('no,', 12.2, 12.35), w('no,', 12.4, 12.55), w('no.', 12.6, 12.8)];
+  const text = (preset) => plain(Chunker.build(words, { preset })).map((c) => c.text.replace(/\n/g, ' '));
+  assert.deepEqual(text('long'), ['close that I saw.', "I'm not going crazy,", 'no, no, no.']);
+  const short = text('short');
+  assert.ok(!short.includes('saw.') && !short.includes('close that I'), `nothing stranded: ${JSON.stringify(short)}`);
+  assert.ok(short.includes('I saw.'), JSON.stringify(short));
+  assert.ok(short.includes('no, no, no.'), `the run of no's stays together: ${JSON.stringify(short)}`);
+  assert.ok(short.every((t) => t.split(' ').length <= 3), 'short form still holds at most three words');
+});
+
 test('cues never overlap and never run backwards', () => {
   const cues = Chunker.build(say('a b c d e f g h i j k l m n o p'), { preset: 'short' });
   for (let i = 0; i < cues.length; i++) {

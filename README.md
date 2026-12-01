@@ -175,11 +175,15 @@ Mid-phrase word times are left to the engine.
 **Repeats.** Every word that was said goes into the captions as it was
 said — "no, no, no" stays three words. Nothing is merged or rewritten.
 
-**Shaping.** Words become captions by greedy accumulation with *scored break
-points* — a full stop beats a comma, which beats a long pause, which beats
-simply running out of room. Plus widow control so a single short word is not
-left stranded, and frame snapping so Premiere never sees a part-frame
-boundary.
+**Shaping.** Each stretch of speech between long silences is cut into
+captions as a whole, not filled up word by word. Of every way to cut it that
+fits the limits, Captionist takes the one with the fewest, fullest captions,
+cut where speech cuts - a full stop, then a comma, then a pause - and
+penalises a single stranded word, a caption ending on a word that leans into
+the next ("close that I | saw" becomes "close that | I saw."), and splitting
+a repeated word ("no, no, no" stays together). A pause where the sentence
+carries on counts for much less than punctuation, so a breath does not split
+a sentence. Frame snapping keeps Premiere from seeing a part-frame boundary.
 
 **Noise.** The engine hears your timeline exactly as it is. Earlier
 versions ran a noise-reduction pass first; measured on real speech it made
