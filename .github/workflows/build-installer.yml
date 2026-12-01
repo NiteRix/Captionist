@@ -418,10 +418,21 @@ jobs:
           if ((Stamp) -ne $before) { throw 'The portable installer did not keep the model' }
           Check-Model 'after the portable installer'
 
-          # 4. Uninstall, then a fresh install downloads it and checks it.
+          # 4. Back on the Setup (the portable installer replaces the folder,
+          #    uninstaller included), still without downloading anything...
+          Install $new 'install-again.log'
+          if ((Get-Content 'install-again.log' -Raw) -match 'Downloading temporary file') { throw 'Reinstalling downloaded the model again' }
+
+          # 5. ...then uninstall, and a fresh install downloads it and checks it.
           $un = Get-ChildItem $app -Filter 'unins*.exe' | Select-Object -First 1
-          if ($un) { Start-Process $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait }
+          if (-not $un) { throw 'No uninstaller in the install folder' }
+          Start-Process $un.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          # The uninstaller relaunches itself from a temp folder and returns at
+          # once; wait for the copy that does the work.
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Test-Path (Join-Path $model 'encoder.int8.onnx')) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
           if (Test-Path (Join-Path $model 'encoder.int8.onnx')) { throw 'Uninstalling left the model behind' }
+          Start-Sleep -Seconds 3
           Install $new 'install-fresh.log'
           if (-not ((Get-Content 'install-fresh.log' -Raw) -match 'Downloading temporary file')) { throw 'A fresh install did not download the model' }
           Check-Model 'fresh install'
